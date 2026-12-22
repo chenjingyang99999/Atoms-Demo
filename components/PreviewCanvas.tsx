@@ -1,0 +1,111 @@
+"use client"
+
+import { useEffect, useMemo, useRef, useState } from "react"
+import { injectMonitor } from "@/lib/html"
+
+interface Props {
+  html: string
+  /** 预览运行时捕获到错误（已去抖合并）时触发，由父组件决定是否走自修复 */
+  onRuntimeError?: (error: string) => void
+  fixStatus?: "idle" | "fixing" | "failed"
+}
+
+/** 右栏沙箱预览画布：sandbox iframe(srcdoc) + 运行时错误监控 + 代码/预览切换 */
+export default function PreviewCanvas({ html, onRuntimeError, fixStatus }: Props) {
+  const [view, setView] = useState<"preview" | "code">("preview")
+  const [refreshKey, setRefreshKey] = useState(0)
+  const errorBuf = useRef<string[]>([])
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const sandboxed = useMemo(() => injectMonitor(html), [html])
+
+  useEffect(() => {
+    function onMessage(e: MessageEvent) {
+      const d = e.data as { __atomsPreview?: string; message?: string }
+      if (!d || d.__atomsPreview !== "error" || !d.message) return
+      errorBuf.current.push(d.message)
+      if (timer.current) clearTimeout(timer.current)
+      // 收到错误后等 2s 聚合，避免连环报错触发多次修复
+      timer.current = setTimeout(() => {
+        const merged = [...new Set(errorBuf.current)].slice(0, 3).join("\n")
+        errorBuf.current = []
+        if (merged) onRuntimeError?.(merged)
+      }, 2000)
+    }
+    window.addEventListener("message", onMessage)
+    return () => {
+      window.removeEventListener("message", onMessage)
+      if (timer.current) clearTimeout(timer.current)
+    }
+  }, [onRuntimeError])
+
+  // html 变化即视为一次全新渲染
+  useEffect(() => {
+    setRefreshKey((k) => k + 1)
+  }, [html])
+
+  function openInNewWindow() {
+    const blob = new Blob([html], { type: "text/html" })
+    window.open(URL.createObjectURL(blob), "_blank", "noopener")
+  }
+
+  return (
+    <div className="flex h-full flex-col bg-zinc-950">
+      <div className="flex items-center gap-2 border-b border-zinc-800 px-3 py-2">
+        <div className="flex rounded-md border border-zinc-700 p-0.5 text-xs">
+          <button
+            onClick={() => setView("preview")}
+            className={`rounded px-2 py-1 ${view === "preview" ? "bg-zinc-700 text-zinc-100" : "text-zinc-500"}`}
+          >
+            预览
+          </button>
+          <button
+            onClick={() => setView("code")}
+            className={`rounded px-2 py-1 ${view === "code" ? "bg-zinc-700 text-zinc-100" : "text-zinc-500"}`}
+          >
+            代码
+          </button>
+        </div>
+        <span className="text-xs text-zinc-600">
+          {fixStatus === "fixing" && <span className="atoms-pulse text-amber-400">⟳ 自动修复中…</span>}
+          {fixStatus === "failed" && <span className="text-red-400">修复未完全成功，可手动调整</span>}
+        </span>
+        <div className="ml-auto flex items-center gap-1 text-xs text-zinc-400">
+          <button
+            onClick={() => setRefreshKey((k) => k + 1)}
+            className="rounded px-2 py-1 hover:bg-zinc-800"
+            title="重新渲染预览"
+          >
+            ⟳ 刷新
+          </button>
+          <button onClick={openInNewWindow} className="rounded px-2 py-1 hover:bg-zinc-800" title="渲染异常时的旁路演示">
+            ↗ 新窗口打开
+          </button>
+          <span className="ml-2 text-zinc-700">sandbox</span>
+        </div>
+      </div>
+
+      <div className="relative flex-1">
+        {view === "preview" ? (
+          html ? (
+            <iframe
+              key={refreshKey}
+              srcDoc={sandboxed}
+              title="生成产物预览"
+              className="preview-in h-full w-full bg-white"
+              sandbox="allow-scripts allow-forms allow-modals allow-popups"
+            />
+          ) : (
+            <div className="flex h-full items-center justify-center text-sm text-zinc-600">
+              生成完成后，可运行的应用会在这里出现
+            </div>
+          )
+        ) : (
+          <pre className="h-full overflow-auto p-4 text-xs leading-relaxed text-zinc-400">
+            <code>{html || "（尚无产物）"}</code>
+          </pre>
+        )}
+      </div>
+    </div>
+  )
+}

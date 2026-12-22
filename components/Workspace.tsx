@@ -1,0 +1,416 @@
+"use client"
+
+import { useCallback, useEffect, useRef, useState } from "react"
+import Link from "next/link"
+import { useRouter } from "next/navigation"
+import AgentTimeline from "./AgentTimeline"
+import PreviewCanvas from "./PreviewCanvas"
+import { api, getUid } from "@/lib/client"
+import type { AgentStep, ChatMessage, Project, Version } from "@/lib/types"
+
+interface Props {
+  projectId: string
+  autoPrompt?: string
+}
+
+export default function Workspace({ projectId, autoPrompt }: Props) {
+  const router = useRouter()
+  const [project, setProject] = useState<Project | null>(null)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [steps, setSteps] = useState<AgentStep[]>([])
+  const [html, setHtml] = useState("")
+  const [running, setRunning] = useState(false)
+  const [input, setInput] = useState("")
+  const [fixStatus, setFixStatus] = useState<"idle" | "fixing" | "failed">("idle")
+  const [versions, setVersions] = useState<Version[]>([])
+  const [showVersions, setShowVersions] = useState(false)
+  const [notice, setNotice] = useState("")
+
+  const abortRef = useRef<AbortController | null>(null)
+  const fixCount = useRef(0)
+  const autoStarted = useRef(false)
+  const msgEndRef = useRef<HTMLDivElement>(null)
+
+  const refreshVersions = useCallback(async () => {
+    try {
+      const r = await api<{ versions: Version[] }>(`/api/projects/${projectId}`)
+      setVersions(r.versions)
+    } catch {
+      /* 忽略 */
+    }
+  }, [projectId])
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api<{ project: Project; messages: ChatMessage[]; versions: Version[] }>(
+        `/api/projects/${projectId}`,
+      )
+      setProject(r.project)
+      setMessages(r.messages)
+      setHtml(r.project.html)
+      setVersions(r.versions)
+      // 恢复上次的 Agent 步骤时间线
+      const lastAssistant = [...r.messages].reverse().find((m) => m.role === "assistant" && m.meta)
+      if (lastAssistant?.meta) {
+        try {
+          const meta = JSON.parse(lastAssistant.meta) as { steps?: AgentStep[] }
+          if (meta.steps) setSteps(meta.steps)
+        } catch {
+          /* 忽略坏数据 */
+        }
+      }
+    } catch {
+      setNotice("项目加载失败，可能已被删除")
+    }
+  }, [projectId])
+
+  useEffect(() => {
+    getUid()
+    load()
+  }, [load])
+
+  useEffect(() => {
+    msgEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" })
+  }, [messages, steps])
+
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => setNotice(""), 3500)
+    return () => clearTimeout(t)
+  }, [notice])
+
+  const handleEvent = useCallback(
+    (ev: Record<string, unknown>) => {
+      if (ev.type === "step") {
+        const step = ev.step as AgentStep
+        setSteps((prev) => {
+          const i = prev.findIndex((s) => s.key === step.key)
+          if (i >= 0) {
+            const copy = [...prev]
+            copy[i] = step
+            return copy
+          }
+          return [...prev, step]
+        })
+      } else if (ev.type === "result") {
+        const r = ev as unknown as { html: string; title: string; steps: AgentStep[]; tokens: number; messageId: number }
+        setHtml(r.html)
+        setSteps(r.steps)
+        setProject((p) => (p ? { ...p, title: r.title, html: r.html } : p))
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: r.messageId,
+            projectId,
+            role: "assistant",
+            content: `已生成「${r.title}」（${r.tokens} tokens）。可在右侧预览体验，继续输入指令即可增量改稿。`,
+            meta: JSON.stringify({ steps: r.steps, tokens: r.tokens }),
+            createdAt: Date.now(),
+          },
+        ])
+        fixCount.current = 0
+        setFixStatus("idle")
+        refreshVersions()
+      } else if (ev.type === "error") {
+        setMessages((prev) => [
+          ...prev,
+          { id: -Date.now(), projectId, role: "error", content: String(ev.message ?? "生成失败"), meta: null, createdAt: Date.now() },
+        ])
+      }
+    },
+    [projectId, refreshVersions],
+  )
+
+  const generate = useCallback(
+    async (prompt: string) => {
+      if (!prompt.trim() || running) return
+      setRunning(true)
+      setSteps([])
+      setMessages((prev) => [
+        ...prev,
+        { id: -Date.now(), projectId, role: "user", content: prompt.trim(), meta: null, createdAt: Date.now() },
+      ])
+      const ac = new AbortController()
+      abortRef.current = ac
+      try {
+        const res = await fetch("/api/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-uid": getUid() },
+          body: JSON.stringify({ projectId, prompt }),
+          signal: ac.signal,
+        })
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string }
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: -Date.now(),
+              projectId,
+              role: "error",
+              content: data.error || `请求失败（${res.status}）`,
+              meta: null,
+              createdAt: Date.now(),
+            },
+          ])
+          return
+        }
+        const reader = res.body!.getReader()
+        const decoder = new TextDecoder()
+        let buf = ""
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buf += decoder.decode(value, { stream: true })
+          const lines = buf.split("\n")
+          buf = lines.pop() ?? ""
+          for (const line of lines) {
+            if (!line.trim()) continue
+            try {
+              handleEvent(JSON.parse(line))
+            } catch {
+              /* 跳过坏行 */
+            }
+          }
+        }
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") {
+          setMessages((prev) => [
+            ...prev,
+            { id: -Date.now(), projectId, role: "error", content: `网络错误：${(e as Error).message}`, meta: null, createdAt: Date.now() },
+          ])
+        } else {
+          setNotice("已停止生成")
+        }
+      } finally {
+        setRunning(false)
+        abortRef.current = null
+      }
+    },
+    [projectId, running, handleEvent],
+  )
+
+  // 首次带 prompt 进入：自动开始生成
+  useEffect(() => {
+    if (autoPrompt && !autoStarted.current && project && !project.html && messages.length === 0) {
+      autoStarted.current = true
+      generate(autoPrompt)
+    }
+  }, [autoPrompt, project, messages.length, generate])
+
+  /** 自修复闭环（前端侧）：预览错误 → /api/fix → 重渲染，最多 2 轮 */
+  const onRuntimeError = useCallback(
+    async (error: string) => {
+      if (!html || running || fixStatus === "fixing") return
+      if (fixCount.current >= 2) {
+        setFixStatus("failed")
+        setNotice("已生成，但预览仍有报错；可手动改稿或在新窗口打开查看")
+        return
+      }
+      fixCount.current += 1
+      setFixStatus("fixing")
+      setSteps((prev) => [
+        ...prev,
+        { key: `fix-${fixCount.current}`, name: `自检修复（第 ${fixCount.current} 轮）`, status: "running", detail: error.slice(0, 60) },
+      ])
+      try {
+        const r = await api<{ ok: boolean; html: string }>("/api/fix", {
+          method: "POST",
+          body: JSON.stringify({ projectId, error }),
+        })
+        if (r.ok) {
+          setHtml(r.html)
+          setProject((p) => (p ? { ...p, html: r.html } : p))
+          setSteps((prev) =>
+            prev.map((s) => (s.key === `fix-${fixCount.current}` ? { ...s, status: "done", detail: "已自动修复并重渲染" } : s)),
+          )
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: -Date.now(),
+              projectId,
+              role: "assistant",
+              content: "预览检测到运行时错误，已自动修复并重新渲染。",
+              meta: null,
+              createdAt: Date.now(),
+            },
+          ])
+          refreshVersions()
+          // 修复后如仍有报错，下一轮 onRuntimeError 会继续（最多 2 轮）
+        }
+      } catch (e) {
+        setFixStatus("failed")
+        setSteps((prev) =>
+          prev.map((s) => (s.key === `fix-${fixCount.current}` ? { ...s, status: "failed", detail: (e as Error).message.slice(0, 60) } : s)),
+        )
+      } finally {
+        if (fixStatus !== "failed") setFixStatus("idle")
+      }
+    },
+    [html, running, fixStatus, projectId, refreshVersions],
+  )
+
+  async function share() {
+    if (!project) return
+    try {
+      const r = await api<{ shareId: string }>(`/api/projects/${projectId}/share`, { method: "POST" })
+      const url = `${window.location.origin}/share/${r.shareId}`
+      await navigator.clipboard.writeText(url).catch(() => {})
+      setNotice(`分享链接已复制：${url}`)
+      setProject((p) => (p ? { ...p, shareId: r.shareId } : p))
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "分享失败")
+    }
+  }
+
+  const lastUserPrompt = [...messages].reverse().find((m) => m.role === "user")?.content
+
+  async function rollback(v: Version) {
+    await api(`/api/projects/${projectId}`, { method: "PATCH", body: JSON.stringify({ html: v.html }) })
+    setHtml(v.html)
+    setShowVersions(false)
+    refreshVersions()
+    load()
+    setNotice("已回滚到历史版本")
+  }
+
+  if (!project && !notice) {
+    return <div className="flex h-screen items-center justify-center text-zinc-600">加载项目…</div>
+  }
+
+  return (
+    <div className="flex h-screen overflow-hidden">
+      {/* 左栏：对话 / 智能体面板 */}
+      <aside className="flex w-[460px] shrink-0 flex-col border-r border-zinc-800 bg-zinc-950">
+        <header className="flex items-center gap-2 border-b border-zinc-800 px-4 py-3">
+          <Link href="/" className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200" title="返回首页">
+            ←
+          </Link>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-semibold text-zinc-200">{project?.title ?? "加载中…"}</div>
+            <div className="text-[10px] text-zinc-600">{versions.length} 个版本 · 匿名会话</div>
+          </div>
+          <button
+            onClick={() => lastUserPrompt && generate(lastUserPrompt)}
+            disabled={running || !lastUserPrompt}
+            className="rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 disabled:opacity-40"
+            title="用上一条指令重新生成"
+          >
+            ⟲ 重新生成
+          </button>
+          <button
+            onClick={share}
+            disabled={running || !html}
+            className="rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 disabled:opacity-40"
+            title="生成只读分享链接"
+          >
+            ⇪ 分享
+          </button>
+          <button
+            onClick={() => setShowVersions(!showVersions)}
+            disabled={!versions.length}
+            className="rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 disabled:opacity-40"
+            title="版本历史"
+          >
+            ⏲ 版本
+          </button>
+        </header>
+
+        {showVersions && (
+          <div className="max-h-56 overflow-auto border-b border-zinc-800 bg-zinc-900/50 px-4 py-3 text-xs">
+            <div className="mb-2 font-semibold text-zinc-400">版本历史（可回滚）</div>
+            {versions.map((v) => (
+              <div key={v.id} className="flex items-center gap-2 py-1 text-zinc-500">
+                <span className="w-32 truncate">{v.label}</span>
+                <span>{new Date(v.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</span>
+                <span className="text-zinc-700">{(v.html.length / 1024).toFixed(1)}KB</span>
+                <button
+                  onClick={() => rollback(v)}
+                  className="ml-auto rounded border border-zinc-700 px-2 py-0.5 text-zinc-400 hover:border-indigo-500 hover:text-indigo-300"
+                >
+                  回滚
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* 消息流 + Agent 时间线 */}
+        <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+          {messages.map((m) => (
+            <div key={m.id} className={m.role === "user" ? "flex justify-end" : ""}>
+              <div
+                className={
+                  m.role === "user"
+                    ? "max-w-[85%] rounded-lg bg-indigo-600 px-3 py-2 text-sm text-white"
+                    : m.role === "error"
+                      ? "max-w-full rounded-lg border border-red-900/60 bg-red-950/40 px-3 py-2 text-xs text-red-300"
+                      : "max-w-[85%] rounded-lg bg-zinc-900 px-3 py-2 text-sm text-zinc-300"
+                }
+              >
+                {m.content}
+              </div>
+            </div>
+          ))}
+          {running && (
+            <div className="flex items-center gap-2 text-xs text-zinc-500">
+              <span className="atoms-pulse h-1.5 w-1.5 rounded-full bg-indigo-400" />
+              智能体执行中…
+            </div>
+          )}
+          <AgentTimeline steps={steps} />
+          <div ref={msgEndRef} />
+        </div>
+
+        {/* 输入区 */}
+        <div className="border-t border-zinc-800 p-3">
+          <textarea
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault()
+                generate(input)
+                setInput("")
+              }
+            }}
+            rows={2}
+            placeholder={html ? "继续改稿，如：把主色改成深蓝…" : "描述你想做的应用…"}
+            className="w-full resize-none rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm outline-none placeholder:text-zinc-600 focus:border-indigo-500"
+          />
+          <div className="mt-2 flex items-center justify-between">
+            <span className="text-[10px] text-zinc-600">Enter 发送 · Shift+Enter 换行</span>
+            {running ? (
+              <button
+                onClick={() => abortRef.current?.abort()}
+                className="rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:border-red-500 hover:text-red-300"
+              >
+                停止
+              </button>
+            ) : (
+              <button
+                onClick={() => {
+                  generate(input)
+                  setInput("")
+                }}
+                disabled={!input.trim()}
+                className="rounded-md bg-indigo-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-400 disabled:opacity-40"
+              >
+                发送
+              </button>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {/* 右栏：沙箱预览画布 */}
+      <main className="relative flex-1">
+        {notice && (
+          <div className="absolute left-1/2 top-3 z-10 max-w-md -translate-x-1/2 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs text-zinc-300 shadow-lg">
+            {notice}
+          </div>
+        )}
+        <PreviewCanvas html={html} onRuntimeError={onRuntimeError} fixStatus={fixStatus} />
+      </main>
+    </div>
+  )
+}
