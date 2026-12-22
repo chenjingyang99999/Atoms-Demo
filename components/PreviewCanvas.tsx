@@ -85,7 +85,7 @@ export default function PreviewCanvas({ html, onRuntimeError, fixStatus }: Props
         </div>
       </div>
 
-      <div className="relative flex-1">
+      <div className="relative min-h-0 flex-1">
         {view === "preview" ? (
           html ? (
             <iframe
@@ -101,7 +101,7 @@ export default function PreviewCanvas({ html, onRuntimeError, fixStatus }: Props
             </div>
           )
         ) : (
-          <pre className="h-full overflow-auto p-4 text-xs leading-relaxed text-zinc-400">
+          <pre className="absolute inset-0 overflow-auto p-4 text-xs leading-relaxed text-zinc-400">
             <code>{html || "（尚无产物）"}</code>
           </pre>
         )}
