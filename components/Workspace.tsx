@@ -27,6 +27,8 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
   const [notice, setNotice] = useState("")
 
   const abortRef = useRef<AbortController | null>(null)
+  // 用 ref 同步标记执行中，避免连续按 Enter 时状态未及时更新导致消息被丢弃
+  const runningRef = useRef(false)
   const fixCount = useRef(0)
   const autoStarted = useRef(false)
   const msgEndRef = useRef<HTMLDivElement>(null)
@@ -123,7 +125,8 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
 
   const generate = useCallback(
     async (prompt: string) => {
-      if (!prompt.trim() || running) return
+      if (!prompt.trim() || runningRef.current) return
+      runningRef.current = true
       setRunning(true)
       setSteps([])
       setMessages((prev) => [
@@ -182,6 +185,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
           setNotice("已停止生成")
         }
       } finally {
+        runningRef.current = false
         setRunning(false)
         abortRef.current = null
       }
@@ -369,7 +373,14 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault()
-                generate(input)
+                if (runningRef.current) {
+                  // 执行中不静默丢弃：保留输入内容并提示，等当前任务完成后再发送
+                  setNotice("智能体正在执行中，请等待当前任务完成后再发送")
+                  return
+                }
+                const p = input.trim()
+                if (!p) return
+                generate(p)
                 setInput("")
               }
             }}
@@ -389,7 +400,10 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
             ) : (
               <button
                 onClick={() => {
-                  generate(input)
+                  if (runningRef.current) return
+                  const p = input.trim()
+                  if (!p) return
+                  generate(p)
                   setInput("")
                 }}
                 disabled={!input.trim()}
