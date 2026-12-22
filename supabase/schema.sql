@@ -43,3 +43,7 @@ ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
 ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE versions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE usage ENABLE ROW LEVEL SECURITY;
+
+-- 表权限：服务端通过 service_role 访问（service_role 绕过 RLS，但仍需表级权限）
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.projects, public.messages, public.versions, public.usage TO service_role;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
