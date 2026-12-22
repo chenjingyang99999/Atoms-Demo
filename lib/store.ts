@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
 import type { ChatMessage, Project, Version } from "./types"
+import { createSupabaseRepo } from "./supabase-repo"
 
 /**
  * 持久化 repository 层。
@@ -178,7 +179,7 @@ const v2j = (r: Record<string, unknown>): Version => ({
   createdAt: Number(r.created_at),
 })
 
-export const repo: Repo = {
+export const sqliteRepo: Repo = {
   async listProjects(uid) {
     await getStore()
     return rows("SELECT * FROM projects WHERE uid = ? ORDER BY updated_at DESC", [uid]).map(p2j)
@@ -258,3 +259,14 @@ export const repo: Repo = {
     return next
   },
 }
+
+/**
+ * 存储后端选择：
+ * - 配置了 SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY → Supabase（Vercel 等 serverless 部署的推荐方式，数据真正持久）；
+ * - 否则 → 本地 SQLite 文件（零配置，开箱即用）。
+ */
+const SUPABASE_URL = process.env.SUPABASE_URL
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY
+
+export const repo: Repo =
+  SUPABASE_URL && SUPABASE_KEY ? createSupabaseRepo(SUPABASE_URL, SUPABASE_KEY) : sqliteRepo

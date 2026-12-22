@@ -38,6 +38,14 @@ pnpm dev
 
 打开 http://localhost:3000，选一个模板卡片或直接输入需求即可。
 
+> 不配置 Supabase 时默认使用本地 SQLite（`data/atoms.db`，零配置）。配置 `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` 后自动切换到 Supabase，代码零改动。
+
+## 持久化：SQLite / Supabase
+
+- **默认（本地开发）**：sql.js（SQLite WASM）落盘 `data/atoms.db`，项目 / 消息 / 版本 / 限流计数四张表。
+- **线上（Vercel）：Supabase**。在 Supabase 控制台 SQL Editor 运行 [supabase/schema.sql](supabase/schema.sql) 建表，然后在环境变量配置 `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`（仅服务端使用，不进前端）。
+- 两个后端实现同一个 `Repo` 接口（`lib/store.ts`），对上层 API 路由完全透明。
+
 ## API 一览
 
 | 路由 | 说明 |
@@ -54,10 +62,10 @@ pnpm dev
 pnpm build && pnpm start
 ```
 
-支持 Vercel 等平台：环境变量配置 `DEEPSEEK_API_KEY`；只读文件系统下 SQLite 自动降级为内存态（功能可用、重启丢数据），切换 Supabase 只需实现 `lib/store.ts` 中相同的 `Repo` 接口。
+Vercel 部署时需配置环境变量：`DEEPSEEK_API_KEY`、`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`（`MAX_TOKENS` 默认 8192、`DAILY_LIMIT` 默认 30）。
 
 ## 已知限制
 
 - 产物固定为单文件 HTML（题目要求范围），不支持 React 多文件工程。
-- sql.js 为内存库 + 落盘快照，高频并发写入下不是生产级存储；生产建议切换 Supabase。
+- 本地 SQLite 为内存库 + 落盘快照，不支持多实例；线上已切换 Supabase。
 - 匿名身份存于 localStorage，换浏览器/清缓存会"换人"（限流与项目归属随之变化）。
