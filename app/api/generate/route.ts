@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { repo } from "@/lib/store"
-import { getClient, model, maxTokens, CODEGEN_SYSTEM, PLAN_SYSTEM, REVISE_SYSTEM, categoryRule } from "@/lib/llm"
-import { cleanHtml, looksLikeHtml } from "@/lib/html"
+import { getClient, model, CODEGEN_SYSTEM, PLAN_SYSTEM, REVISE_SYSTEM, categoryRule, completeHtml } from "@/lib/llm"
+import { looksLikeHtml } from "@/lib/html"
 import type { AgentStep, StreamEvent } from "@/lib/types"
 
 export const dynamic = "force-dynamic"
@@ -117,19 +117,13 @@ export async function POST(req: Request) {
 
           // —— Agent 步骤 3：编写代码 ——
           await step("code", "编写代码", async () => {
-            const res = await client.chat.completions.create({
-              model: model(),
-              max_tokens: maxTokens(),
-              messages: [
-                { role: "system", content: CODEGEN_SYSTEM + "\n\n" + categoryRule(category) },
-                {
-                  role: "user",
-                  content: `用户需求：${prompt}\n\n执行你刚才制定的计划：${plan.join("；")}。\n现在输出完整 HTML 文档。`,
-                },
-              ],
-            })
-            const t = (res.usage?.completion_tokens ?? 0) + (res.usage?.prompt_tokens ?? 0)
-            html = cleanHtml(res.choices[0]?.message?.content ?? "")
+            const r = await completeHtml(
+              client,
+              CODEGEN_SYSTEM + "\n\n" + categoryRule(category),
+              `用户需求：${prompt}\n\n执行你刚才制定的计划：${plan.join("；")}。\n现在输出完整 HTML 文档。`,
+            )
+            const t = r.tokens
+            html = r.html
             return { detail: `${t} tokens`, tokens: t }
           })
         } else {
@@ -139,19 +133,13 @@ export async function POST(req: Request) {
             tokens: 0,
           }))
           await step("code", "增量修改现有代码", async () => {
-            const res = await client.chat.completions.create({
-              model: model(),
-              max_tokens: maxTokens(),
-              messages: [
-                { role: "system", content: REVISE_SYSTEM },
-                {
-                  role: "user",
-                  content: `【当前完整 HTML】\n${project.html}\n\n【用户改稿指令】\n${prompt}\n\n输出修改后的完整 HTML 文档。`,
-                },
-              ],
-            })
-            const t = (res.usage?.completion_tokens ?? 0) + (res.usage?.prompt_tokens ?? 0)
-            html = cleanHtml(res.choices[0]?.message?.content ?? "")
+            const r = await completeHtml(
+              client,
+              REVISE_SYSTEM,
+              `【当前完整 HTML】\n${project.html}\n\n【用户改稿指令】\n${prompt}\n\n输出修改后的完整 HTML 文档。`,
+            )
+            const t = r.tokens
+            html = r.html
             return { detail: `${t} tokens`, tokens: t }
           })
         }
@@ -162,7 +150,9 @@ export async function POST(req: Request) {
 
         // —— Agent 步骤 4：自检 ——
         await step("verify", "产物自检", async () => {
-          const ok = looksLikeHtml(html) && html.length > 500
+          // 改稿可能只做局部微调（文档本身就很短），因此改稿路径只校验结构合法性
+          const minLen = revise ? 200 : 500
+          const ok = looksLikeHtml(html) && html.length > minLen
           if (!ok) throw new Error("产物过于简短，判定为生成失败")
           return { detail: `✓ 结构完整，${(html.length / 1024).toFixed(1)} KB 自包含 HTML；预览端还有运行时错误监控兜底`, tokens: 0 }
         })

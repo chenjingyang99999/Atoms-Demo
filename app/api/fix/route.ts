@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { repo } from "@/lib/store"
-import { getClient, model, maxTokens, FIX_SYSTEM } from "@/lib/llm"
-import { cleanHtml, looksLikeHtml } from "@/lib/html"
+import { getClient, FIX_SYSTEM, completeHtml } from "@/lib/llm"
+import { looksLikeHtml } from "@/lib/html"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 300
@@ -27,18 +27,12 @@ export async function POST(req: Request) {
   if (!client) return NextResponse.json({ error: "服务端未配置 DEEPSEEK_API_KEY", code: "NO_KEY" }, { status: 503 })
 
   try {
-    const res = await client.chat.completions.create({
-      model: model(),
-      max_tokens: maxTokens(),
-      messages: [
-        { role: "system", content: FIX_SYSTEM },
-        {
-          role: "user",
-          content: `【报错信息】\n${error}\n\n【当前完整 HTML】\n${project.html}\n\n输出修复后的完整 HTML 文档。`,
-        },
-      ],
-    })
-    const html = cleanHtml(res.choices[0]?.message?.content ?? "")
+    const r = await completeHtml(
+      client,
+      FIX_SYSTEM,
+      `【报错信息】\n${error}\n\n【当前完整 HTML】\n${project.html}\n\n输出修复后的完整 HTML 文档。`,
+    )
+    const html = r.html
     if (!looksLikeHtml(html)) throw new Error("修复输出不是有效 HTML")
     await repo.updateProject(projectId, { html })
     await repo.addVersion(projectId, html, "自动修复")
