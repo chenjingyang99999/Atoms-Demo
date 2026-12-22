@@ -42,6 +42,13 @@ yarn-error.log*
 # vercel
 .vercel
 
+# edgeone cli local credentials
+.edgeone
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Tencent Cloud EdgeOne
+.env
+.tef_dist/*

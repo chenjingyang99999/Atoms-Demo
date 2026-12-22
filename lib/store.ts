@@ -11,10 +11,6 @@ import { createSupabaseRepo } from "./supabase-repo"
  * 切换 Supabase：实现同样的 Repo 接口即可整体替换，上层代码零改动。
  */
 
-// sql.js 是 CJS+WASM 包，Turbopack 对其静态打包在 dev 下不稳定；
-// 用 createRequire 在运行时直接从 node_modules 加载，构建产物不内联它。
-const nodeRequire = createRequire(path.join(process.cwd(), "package.json")) as unknown as (id: string) => unknown
-
 interface SqlStatementLike {
   bind(params?: unknown[]): boolean
   step(): boolean
@@ -31,7 +27,14 @@ interface SqlDatabaseLike {
 type InitSqlJs = (config?: { locateFile?: (file: string) => string }) => Promise<{
   Database: new (data?: Uint8Array) => SqlDatabaseLike
 }>
-const initSqlJs = nodeRequire("sql.js") as InitSqlJs
+
+// sql.js 是 CJS+WASM 包，Turbopack 对其静态打包在 dev 下不稳定；
+// 用 createRequire 在运行时直接从 node_modules 加载，且仅在真正使用 SQLite 后端时才加载，
+// 配置 Supabase 后完全不触碰 sql.js（避免 serverless 平台打包/加载 WASM 的问题）。
+function loadSqlJs(): InitSqlJs {
+  const nodeRequire = createRequire(path.join(process.cwd(), "package.json")) as unknown as (id: string) => unknown
+  return nodeRequire("sql.js") as InitSqlJs
+}
 
 export interface Repo {
   listProjects(uid: string): Promise<Project[]>
@@ -93,6 +96,7 @@ const DB_FILE = path.join(DATA_DIR, "atoms.db")
 
 async function getStore(): Promise<StoreState> {
   if (g.__atomsStore) return g.__atomsStore
+  const initSqlJs = loadSqlJs()
   const SQL = await initSqlJs({
     locateFile: (f: string) => path.join(process.cwd(), "node_modules", "sql.js", "dist", f),
   })
