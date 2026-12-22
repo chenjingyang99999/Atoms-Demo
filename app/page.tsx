@@ -1,10 +1,12 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { api, getUid } from "@/lib/client"
 import type { Project } from "@/lib/types"
+import Toast, { type ToastData } from "@/components/Toast"
+import ConfirmDialog from "@/components/ConfirmDialog"
 
 const TEMPLATES = [
   {
@@ -55,6 +57,13 @@ export default function HomePage() {
   const [projects, setProjects] = useState<Project[]>([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+  /** 当前正在创建的入口（模板标题 / "input"），用于按钮级 loading 反馈 */
+  const [pendingKey, setPendingKey] = useState<string | null>(null)
+  const [toast, setToast] = useState<ToastData | null>(null)
+  const [confirmTarget, setConfirmTarget] = useState<Project | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const deletingRef = useRef(false)
 
   useEffect(() => {
     getUid()
@@ -64,9 +73,18 @@ export default function HomePage() {
       .finally(() => setLoading(false))
   }, [])
 
-  async function start(prompt: string) {
-    if (!prompt.trim() || busy) return
+  // 提示条自动消失
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 3500)
+    return () => clearTimeout(t)
+  }, [toast])
+
+  async function start(prompt: string, key?: string) {
+    if (!prompt.trim() || busyRef.current) return
+    busyRef.current = true
     setBusy(true)
+    setPendingKey(key ?? "input")
     try {
       const { project } = await api<{ project: Project }>("/api/projects", {
         method: "POST",
@@ -74,15 +92,34 @@ export default function HomePage() {
       })
       router.push(`/project/${project.id}?q=${encodeURIComponent(prompt)}`)
     } catch (e) {
-      alert(e instanceof Error ? e.message : "创建项目失败")
+      setToast({ text: `创建失败：${e instanceof Error ? e.message : "请稍后重试"}`, kind: "error" })
+      busyRef.current = false
       setBusy(false)
+      setPendingKey(null)
     }
   }
 
-  async function remove(id: string) {
-    if (!confirm("删除该项目及其所有历史？")) return
-    await api(`/api/projects/${id}`, { method: "DELETE" })
-    setProjects((p) => p.filter((x) => x.id !== id))
+  function askDelete(p: Project) {
+    if (deletingRef.current || busyRef.current) return
+    setConfirmTarget(p)
+  }
+
+  async function confirmDelete() {
+    const target = confirmTarget
+    if (!target || deletingRef.current) return
+    deletingRef.current = true
+    setDeletingId(target.id)
+    try {
+      await api(`/api/projects/${target.id}`, { method: "DELETE" })
+      setProjects((prev) => prev.filter((x) => x.id !== target.id))
+      setConfirmTarget(null)
+      setToast({ text: `已删除项目「${target.title}」`, kind: "success" })
+    } catch (e) {
+      setToast({ text: `删除失败：${e instanceof Error ? e.message : "请稍后重试"}`, kind: "error" })
+    } finally {
+      deletingRef.current = false
+      setDeletingId(null)
+    }
   }
 
   return (
@@ -105,16 +142,24 @@ export default function HomePage() {
           <input
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && start(draft)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault()
+                start(draft, "input")
+              }
+            }}
             placeholder="描述你想做的应用，例如：做一个团队投票看板…"
-            className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm outline-none placeholder:text-zinc-600 focus:border-indigo-500"
+            className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm outline-none transition placeholder:text-zinc-600 focus:border-indigo-500 disabled:opacity-50"
           />
           <button
-            onClick={() => start(draft)}
+            onClick={() => start(draft, "input")}
             disabled={busy || !draft.trim()}
-            className="rounded-lg bg-indigo-500 px-5 py-3 text-sm font-medium text-white transition hover:bg-indigo-400 disabled:opacity-40"
+            className="inline-flex items-center gap-2 rounded-lg bg-indigo-500 px-5 py-3 text-sm font-medium text-white transition hover:bg-indigo-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {busy ? "创建中…" : "开始创建"}
+            {busy && pendingKey === "input" && (
+              <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+            )}
+            {busy ? (pendingKey === "input" ? "创建中…" : "处理中…") : "开始创建"}
           </button>
         </div>
       </header>
@@ -123,21 +168,33 @@ export default function HomePage() {
       <section className="mb-12">
         <h2 className="mb-3 text-sm font-semibold text-zinc-500">一次点击，立即体验</h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {TEMPLATES.map((t) => (
-            <button
-              key={t.title}
-              onClick={() => start(t.prompt)}
-              disabled={busy}
-              className="group rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 text-left transition hover:border-indigo-500/60 hover:bg-zinc-900 disabled:opacity-50"
-            >
-              <div className="text-2xl">{t.emoji}</div>
-              <div className="mt-2 font-medium text-zinc-200">{t.title}</div>
-              <div className="mt-1 text-xs text-zinc-500">{t.desc}</div>
-              <div className="mt-3 text-xs text-indigo-400 opacity-0 transition group-hover:opacity-100">
-                用这个示例开始 →
-              </div>
-            </button>
-          ))}
+          {TEMPLATES.map((t) => {
+            const pending = busy && pendingKey === t.title
+            return (
+              <button
+                key={t.title}
+                onClick={() => start(t.prompt, t.title)}
+                disabled={busy}
+                className={`group relative rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 text-left transition hover:border-indigo-500/60 hover:bg-zinc-900 active:scale-[0.99] disabled:cursor-not-allowed ${
+                  pending ? "border-indigo-500/70 bg-zinc-900" : busy ? "opacity-45" : ""
+                }`}
+              >
+                <div className="text-2xl">{t.emoji}</div>
+                <div className="mt-2 font-medium text-zinc-200">{t.title}</div>
+                <div className="mt-1 text-xs text-zinc-500">{t.desc}</div>
+                <div className="mt-3 flex items-center gap-1.5 text-xs text-indigo-400">
+                  {pending ? (
+                    <>
+                      <span className="h-3 w-3 animate-spin rounded-full border-2 border-indigo-400/30 border-t-indigo-400" />
+                      正在创建…
+                    </>
+                  ) : (
+                    <span className="opacity-0 transition group-hover:opacity-100">用这个示例开始 →</span>
+                  )}
+                </div>
+              </button>
+            )
+          })}
         </div>
       </section>
 
@@ -169,8 +226,15 @@ export default function HomePage() {
                       分享页
                     </Link>
                   )}
-                  <button onClick={() => remove(p.id)} className="ml-auto text-zinc-600 hover:text-red-400">
-                    删除
+                  <button
+                    onClick={() => askDelete(p)}
+                    disabled={deletingId === p.id || busy}
+                    className="ml-auto inline-flex items-center gap-1 text-zinc-500 transition hover:text-red-400 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {deletingId === p.id && (
+                      <span className="h-2.5 w-2.5 animate-spin rounded-full border border-red-400/40 border-t-red-400" />
+                    )}
+                    {deletingId === p.id ? "删除中…" : "删除"}
                   </button>
                 </div>
               </div>
@@ -180,8 +244,22 @@ export default function HomePage() {
       </section>
 
       <footer className="mt-16 border-t border-zinc-900 pt-6 text-xs text-zinc-600">
-        Next.js + DeepSeek + SQLite(sql.js) · 生成产物运行于 sandbox iframe · 无需注册
+        Next.js + DeepSeek + Supabase / SQLite · 生成产物运行于 sandbox iframe · 无需注册
       </footer>
+
+      <Toast toast={toast} />
+      <ConfirmDialog
+        open={!!confirmTarget}
+        title={`删除项目「${confirmTarget?.title ?? ""}」？`}
+        description="删除后该项目、对话记录与所有历史版本都会被移除，且无法恢复。"
+        confirmText="删除项目"
+        danger
+        loading={!!deletingId}
+        onConfirm={confirmDelete}
+        onCancel={() => {
+          if (!deletingRef.current) setConfirmTarget(null)
+        }}
+      />
     </div>
   )
 }

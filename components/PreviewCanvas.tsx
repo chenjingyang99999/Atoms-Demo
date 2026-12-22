@@ -14,6 +14,9 @@ interface Props {
 export default function PreviewCanvas({ html, onRuntimeError, fixStatus }: Props) {
   const [view, setView] = useState<"preview" | "code">("preview")
   const [refreshKey, setRefreshKey] = useState(0)
+  const [refreshing, setRefreshing] = useState(false)
+  const refreshingRef = useRef(false)
+  const openWinAt = useRef(0)
   const errorBuf = useRef<string[]>([])
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -44,7 +47,22 @@ export default function PreviewCanvas({ html, onRuntimeError, fixStatus }: Props
     setRefreshKey((k) => k + 1)
   }, [html])
 
+  function refreshPreview() {
+    if (refreshingRef.current) return
+    refreshingRef.current = true
+    setRefreshKey((k) => k + 1)
+    setRefreshing(true)
+    setTimeout(() => {
+      refreshingRef.current = false
+      setRefreshing(false)
+    }, 700)
+  }
+
   function openInNewWindow() {
+    // 1.2 秒内的重复点击直接忽略，避免一次点击弹出多个窗口
+    const now = Date.now()
+    if (now - openWinAt.current < 1200) return
+    openWinAt.current = now
     const blob = new Blob([html], { type: "text/html" })
     window.open(URL.createObjectURL(blob), "_blank", "noopener")
   }
@@ -55,13 +73,13 @@ export default function PreviewCanvas({ html, onRuntimeError, fixStatus }: Props
         <div className="flex rounded-md border border-zinc-700 p-0.5 text-xs">
           <button
             onClick={() => setView("preview")}
-            className={`rounded px-2 py-1 ${view === "preview" ? "bg-zinc-700 text-zinc-100" : "text-zinc-500"}`}
+            className={`rounded px-2 py-1 transition ${view === "preview" ? "bg-zinc-700 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"}`}
           >
             预览
           </button>
           <button
             onClick={() => setView("code")}
-            className={`rounded px-2 py-1 ${view === "code" ? "bg-zinc-700 text-zinc-100" : "text-zinc-500"}`}
+            className={`rounded px-2 py-1 transition ${view === "code" ? "bg-zinc-700 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"}`}
           >
             代码
           </button>
@@ -72,13 +90,19 @@ export default function PreviewCanvas({ html, onRuntimeError, fixStatus }: Props
         </span>
         <div className="ml-auto flex items-center gap-1 text-xs text-zinc-400">
           <button
-            onClick={() => setRefreshKey((k) => k + 1)}
-            className="rounded px-2 py-1 hover:bg-zinc-800"
+            onClick={refreshPreview}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1 rounded px-2 py-1 transition hover:bg-zinc-800 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-50"
             title="重新渲染预览"
           >
-            ⟳ 刷新
+            <span className={refreshing ? "inline-block animate-spin" : ""}>⟳</span>
+            {refreshing ? "刷新中…" : "刷新"}
           </button>
-          <button onClick={openInNewWindow} className="rounded px-2 py-1 hover:bg-zinc-800" title="渲染异常时的旁路演示">
+          <button
+            onClick={openInNewWindow}
+            className="rounded px-2 py-1 transition hover:bg-zinc-800 hover:text-zinc-200"
+            title="渲染异常时的旁路演示"
+          >
             ↗ 新窗口打开
           </button>
           <span className="ml-2 text-zinc-700">sandbox</span>

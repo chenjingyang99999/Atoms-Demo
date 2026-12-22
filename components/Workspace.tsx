@@ -5,6 +5,7 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import AgentTimeline from "./AgentTimeline"
 import PreviewCanvas from "./PreviewCanvas"
+import Toast, { type ToastData } from "./Toast"
 import { api, getUid } from "@/lib/client"
 import type { AgentStep, ChatMessage, Project, Version } from "@/lib/types"
 
@@ -24,11 +25,19 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
   const [fixStatus, setFixStatus] = useState<"idle" | "fixing" | "failed">("idle")
   const [versions, setVersions] = useState<Version[]>([])
   const [showVersions, setShowVersions] = useState(false)
-  const [notice, setNotice] = useState("")
+  const [toast, setToast] = useState<ToastData | null>(null)
+  const [sharing, setSharing] = useState(false)
+  const [rollingBackId, setRollingBackId] = useState<number | null>(null)
+
+  const notify = useCallback((text: string, kind: "info" | "success" | "error" = "info") => {
+    setToast({ text, kind })
+  }, [])
 
   const abortRef = useRef<AbortController | null>(null)
   // 用 ref 同步标记执行中，避免连续按 Enter 时状态未及时更新导致消息被丢弃
   const runningRef = useRef(false)
+  const sharingRef = useRef(false)
+  const rollingBackRef = useRef(false)
   const fixCount = useRef(0)
   const autoStarted = useRef(false)
   const msgEndRef = useRef<HTMLDivElement>(null)
@@ -62,9 +71,9 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
         }
       }
     } catch {
-      setNotice("项目加载失败，可能已被删除")
+      notify("项目加载失败，可能已被删除", "error")
     }
-  }, [projectId])
+  }, [projectId, notify])
 
   useEffect(() => {
     getUid()
@@ -76,10 +85,10 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
   }, [messages, steps])
 
   useEffect(() => {
-    if (!notice) return
-    const t = setTimeout(() => setNotice(""), 3500)
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 3500)
     return () => clearTimeout(t)
-  }, [notice])
+  }, [toast])
 
   const handleEvent = useCallback(
     (ev: Record<string, unknown>) => {
@@ -182,7 +191,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
             { id: -Date.now(), projectId, role: "error", content: `网络错误：${(e as Error).message}`, meta: null, createdAt: Date.now() },
           ])
         } else {
-          setNotice("已停止生成")
+          notify("已停止生成", "info")
         }
       } finally {
         runningRef.current = false
@@ -190,7 +199,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
         abortRef.current = null
       }
     },
-    [projectId, running, handleEvent],
+    [projectId, running, handleEvent, notify],
   )
 
   // 首次带 prompt 进入：自动开始生成
@@ -207,7 +216,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
       if (!html || running || fixStatus === "fixing") return
       if (fixCount.current >= 2) {
         setFixStatus("failed")
-        setNotice("已生成，但预览仍有报错；可手动改稿或在新窗口打开查看")
+        notify("已生成，但预览仍有报错；可手动改稿或在新窗口打开查看", "error")
         return
       }
       fixCount.current += 1
@@ -250,34 +259,56 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
         if (fixStatus !== "failed") setFixStatus("idle")
       }
     },
-    [html, running, fixStatus, projectId, refreshVersions],
+    [html, running, fixStatus, projectId, refreshVersions, notify],
   )
 
   async function share() {
-    if (!project) return
+    if (!project || sharingRef.current) return
+    sharingRef.current = true
+    setSharing(true)
     try {
       const r = await api<{ shareId: string }>(`/api/projects/${projectId}/share`, { method: "POST" })
       const url = `${window.location.origin}/share/${r.shareId}`
-      await navigator.clipboard.writeText(url).catch(() => {})
-      setNotice(`分享链接已复制：${url}`)
+      let copied = false
+      try {
+        await navigator.clipboard.writeText(url)
+        copied = true
+      } catch {
+        /* 浏览器拒绝写剪贴板时走降级提示 */
+      }
       setProject((p) => (p ? { ...p, shareId: r.shareId } : p))
+      if (copied) notify(`分享链接已复制：${url}`, "success")
+      else notify(`分享链接已生成（请手动复制）：${url}`, "info")
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : "分享失败")
+      notify(`分享失败：${e instanceof Error ? e.message : "请稍后重试"}`, "error")
+    } finally {
+      sharingRef.current = false
+      setSharing(false)
     }
   }
 
   const lastUserPrompt = [...messages].reverse().find((m) => m.role === "user")?.content
 
   async function rollback(v: Version) {
-    await api(`/api/projects/${projectId}`, { method: "PATCH", body: JSON.stringify({ html: v.html }) })
-    setHtml(v.html)
-    setShowVersions(false)
-    refreshVersions()
-    load()
-    setNotice("已回滚到历史版本")
+    if (rollingBackRef.current) return
+    rollingBackRef.current = true
+    setRollingBackId(v.id)
+    try {
+      await api(`/api/projects/${projectId}`, { method: "PATCH", body: JSON.stringify({ html: v.html }) })
+      setHtml(v.html)
+      setShowVersions(false)
+      refreshVersions()
+      load()
+      notify("已回滚到历史版本", "success")
+    } catch (e) {
+      notify(`回滚失败：${e instanceof Error ? e.message : "请稍后重试"}`, "error")
+    } finally {
+      rollingBackRef.current = false
+      setRollingBackId(null)
+    }
   }
 
-  if (!project && !notice) {
+  if (!project && !toast) {
     return <div className="flex h-screen items-center justify-center text-zinc-600">加载项目…</div>
   }
 
@@ -296,23 +327,25 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
           <button
             onClick={() => lastUserPrompt && generate(lastUserPrompt)}
             disabled={running || !lastUserPrompt}
-            className="rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
             title="用上一条指令重新生成"
           >
-            ⟲ 重新生成
+            {running && <span className="h-3 w-3 animate-spin rounded-full border-2 border-zinc-600 border-t-zinc-300" />}
+            {running ? "生成中…" : "⟲ 重新生成"}
           </button>
           <button
             onClick={share}
-            disabled={running || !html}
-            className="rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 disabled:opacity-40"
+            disabled={running || sharing || !html}
+            className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
             title="生成只读分享链接"
           >
-            ⇪ 分享
+            {sharing && <span className="h-3 w-3 animate-spin rounded-full border-2 border-zinc-600 border-t-zinc-300" />}
+            {sharing ? "分享中…" : "⇪ 分享"}
           </button>
           <button
             onClick={() => setShowVersions(!showVersions)}
             disabled={!versions.length}
-            className="rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 disabled:opacity-40"
+            className="rounded px-2 py-1 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
             title="版本历史"
           >
             ⏲ 版本
@@ -329,9 +362,13 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
                 <span className="text-zinc-700">{(v.html.length / 1024).toFixed(1)}KB</span>
                 <button
                   onClick={() => rollback(v)}
-                  className="ml-auto rounded border border-zinc-700 px-2 py-0.5 text-zinc-400 hover:border-indigo-500 hover:text-indigo-300"
+                  disabled={rollingBackId !== null}
+                  className="ml-auto inline-flex items-center gap-1 rounded border border-zinc-700 px-2 py-0.5 text-zinc-400 transition hover:border-indigo-500 hover:text-indigo-300 disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  回滚
+                  {rollingBackId === v.id && (
+                    <span className="h-2.5 w-2.5 animate-spin rounded-full border border-indigo-400/40 border-t-indigo-400" />
+                  )}
+                  {rollingBackId === v.id ? "回滚中…" : "回滚"}
                 </button>
               </div>
             ))}
@@ -375,7 +412,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
                 e.preventDefault()
                 if (runningRef.current) {
                   // 执行中不静默丢弃：保留输入内容并提示，等当前任务完成后再发送
-                  setNotice("智能体正在执行中，请等待当前任务完成后再发送")
+                  notify("智能体正在执行中，请等待当前任务完成后再发送", "info")
                   return
                 }
                 const p = input.trim()
@@ -386,14 +423,14 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
             }}
             rows={2}
             placeholder={html ? "继续改稿，如：把主色改成深蓝…" : "描述你想做的应用…"}
-            className="w-full resize-none rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm outline-none placeholder:text-zinc-600 focus:border-indigo-500"
+            className="w-full resize-none rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm outline-none transition placeholder:text-zinc-600 focus:border-indigo-500"
           />
           <div className="mt-2 flex items-center justify-between">
             <span className="text-[10px] text-zinc-600">Enter 发送 · Shift+Enter 换行</span>
             {running ? (
               <button
                 onClick={() => abortRef.current?.abort()}
-                className="rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:border-red-500 hover:text-red-300"
+                className="rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 transition hover:border-red-500 hover:text-red-300 active:scale-[0.98]"
               >
                 停止
               </button>
@@ -407,7 +444,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
                   setInput("")
                 }}
                 disabled={!input.trim()}
-                className="rounded-md bg-indigo-500 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-400 disabled:opacity-40"
+                className="rounded-md bg-indigo-500 px-4 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 发送
               </button>
@@ -418,13 +455,10 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
 
       {/* 右栏：沙箱预览画布 */}
       <main className="relative flex-1">
-        {notice && (
-          <div className="absolute left-1/2 top-3 z-10 max-w-md -translate-x-1/2 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs text-zinc-300 shadow-lg">
-            {notice}
-          </div>
-        )}
         <PreviewCanvas html={html} onRuntimeError={onRuntimeError} fixStatus={fixStatus} />
       </main>
+
+      <Toast toast={toast} />
     </div>
   )
 }

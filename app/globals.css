@@ -66,6 +66,47 @@ body {
   animation: preview-in 0.3s ease-out;
 }
 
+/* 顶部提示条进入动画 */
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+.toast-in {
+  animation: toast-in 0.18s ease-out;
+}
+
+/* 确认弹窗背景与面板进入动画 */
+@keyframes dialog-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.dialog-backdrop {
+  animation: dialog-backdrop-in 0.15s ease-out;
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.dialog-in {
+  animation: dialog-in 0.16s ease-out;
+}
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;

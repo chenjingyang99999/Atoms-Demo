@@ -29,7 +29,7 @@ export default function AgentTimeline({ steps }: { steps: AgentStep[] }) {
     <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 text-xs">
       <button
         onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-zinc-400"
+        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-zinc-400 transition hover:bg-zinc-800/40"
       >
         <span className="font-semibold text-zinc-300">智能体执行</span>
         <span className="text-zinc-600">
@@ -45,7 +45,7 @@ export default function AgentTimeline({ steps }: { steps: AgentStep[] }) {
             <li key={s.key + i} className="step-in">
               <button
                 onClick={() => setOpenStep(openStep === s.key + i ? null : s.key + i)}
-                className="flex w-full items-center gap-2 py-0.5 text-left"
+                className="flex w-full items-center gap-2 rounded py-0.5 text-left transition hover:text-zinc-200"
               >
                 <span className={`${COLOR[s.status]} ${s.status === "running" ? "atoms-pulse" : ""} w-3`}>
                   {ICON[s.status]}
