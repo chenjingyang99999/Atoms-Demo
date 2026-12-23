@@ -144,6 +144,28 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
       ])
       const ac = new AbortController()
       abortRef.current = ac
+      // 点「停止」时立即在本地收尾，不用等 fetch 抛错，避免界面继续显示生成中
+      ac.signal.addEventListener("abort", () => {
+        runningRef.current = false
+        setRunning(false)
+        setSteps((prev) =>
+          prev.map((s) => (s.status === "running" ? { ...s, status: "skipped", detail: "已手动停止" } : s)),
+        )
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: -Date.now(),
+            projectId,
+            role: "assistant",
+            content: "已停止生成，本次没有保存任何产物。可以调整提示词后重新发送。",
+            meta: null,
+            createdAt: Date.now(),
+          },
+        ])
+        notify("已停止生成", "info")
+        // 把本条指令放回输入框，方便微调后重新发送（不覆盖用户已经输入的新内容）
+        setInput((cur) => (cur.trim() ? cur : prompt))
+      })
       try {
         const res = await fetch("/api/generate", {
           method: "POST",
@@ -170,6 +192,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
         const decoder = new TextDecoder()
         let buf = ""
         for (;;) {
+          if (ac.signal.aborted) break
           const { done, value } = await reader.read()
           if (done) break
           buf += decoder.decode(value, { stream: true })
@@ -185,13 +208,12 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
           }
         }
       } catch (e) {
-        if ((e as Error).name !== "AbortError") {
+        // 主动停止已在 abort 事件里收尾，这里不再重复提示
+        if (!ac.signal.aborted) {
           setMessages((prev) => [
             ...prev,
             { id: -Date.now(), projectId, role: "error", content: `网络错误：${(e as Error).message}`, meta: null, createdAt: Date.now() },
           ])
-        } else {
-          notify("已停止生成", "info")
         }
       } finally {
         runningRef.current = false
@@ -199,7 +221,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
         abortRef.current = null
       }
     },
-    [projectId, running, handleEvent, notify],
+    [projectId, handleEvent, notify],
   )
 
   // 首次带 prompt 进入：自动开始生成

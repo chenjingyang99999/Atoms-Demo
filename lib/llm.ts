@@ -114,18 +114,22 @@ export async function completeHtml(
   client: OpenAI,
   system: string,
   user: string,
-  opts?: { temperature?: number },
+  opts?: { temperature?: number; signal?: AbortSignal },
 ): Promise<{ html: string; tokens: number }> {
   let tokens = 0;
   const temperature = opts?.temperature ?? 0.3;
+  const signal = opts?.signal;
   type Msg = { role: "system" | "user" | "assistant"; content: string };
   const call = async (messages: Msg[]) => {
-    const res = await client.chat.completions.create({
-      model: model(),
-      max_tokens: maxTokens(),
-      temperature,
-      messages,
-    });
+    const res = await client.chat.completions.create(
+      {
+        model: model(),
+        max_tokens: maxTokens(),
+        temperature,
+        messages,
+      },
+      signal ? { signal } : undefined,
+    );
     tokens += (res.usage?.completion_tokens ?? 0) + (res.usage?.prompt_tokens ?? 0);
     return {
       content: res.choices[0]?.message?.content ?? "",

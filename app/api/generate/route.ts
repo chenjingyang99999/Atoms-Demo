@@ -61,14 +61,38 @@ export async function POST(req: Request) {
   // 用户消息立刻落库（中断生成也保留现场）
   await repo.addMessage(projectId, "user", prompt.trim())
 
+  // 客户端点「停止」会中断请求：立刻标记取消，停止后续 LLM 调用、事件推送与落库
+  const signal = req.signal
+  let cancelled = signal.aborted
+  const onAbort = () => {
+    cancelled = true
+  }
+  if (!cancelled) signal.addEventListener("abort", onAbort)
+  const ensureAlive = () => {
+    if (cancelled) {
+      const e = new Error("用户已停止生成")
+      e.name = "UserAborted"
+      throw e
+    }
+  }
+
   const encoder = new TextEncoder()
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      const send = (e: StreamEvent) => controller.enqueue(encoder.encode(JSON.stringify(e) + "\n"))
+      const send = (e: StreamEvent) => {
+        if (cancelled) return
+        try {
+          controller.enqueue(encoder.encode(JSON.stringify(e) + "\n"))
+        } catch {
+          // 连接已断开（用户停止）：后续步骤与落库都不再执行
+          cancelled = true
+        }
+      }
       const steps: AgentStep[] = []
       let tokens = 0
 
       const step = async (key: string, name: string, fn: () => Promise<{ detail?: string; tokens?: number }>) => {
+        ensureAlive()
         const t0 = Date.now()
         const s: AgentStep = { key, name, status: "running" }
         steps.push(s)
@@ -100,15 +124,18 @@ export async function POST(req: Request) {
           // —— Agent 步骤 1/2：理解需求 + 制定规划（一次轻量 LLM 调用）——
           await step("understand", "理解需求", async () => {
             const t0 = Date.now()
-            const res = await client.chat.completions.create({
-              model: model(),
-              max_tokens: 300,
-              response_format: { type: "json_object" },
-              messages: [
-                { role: "system", content: PLAN_SYSTEM },
-                { role: "user", content: prompt },
-              ],
-            })
+            const res = await client.chat.completions.create(
+              {
+                model: model(),
+                max_tokens: 300,
+                response_format: { type: "json_object" },
+                messages: [
+                  { role: "system", content: PLAN_SYSTEM },
+                  { role: "user", content: prompt },
+                ],
+              },
+              { signal },
+            )
             const t = res.usage?.completion_tokens ?? 0
             const rawJson = res.choices[0]?.message?.content ?? "{}"
             const parsed = JSON.parse(rawJson) as { title?: string; category?: string; plan?: string[] }
@@ -129,6 +156,7 @@ export async function POST(req: Request) {
               client,
               CODEGEN_SYSTEM + "\n\n" + categoryRule(category),
               `用户需求：${prompt}\n\n执行你刚才制定的计划：${plan.join("；")}。\n现在输出完整 HTML 文档。`,
+              { signal },
             )
             const t = r.tokens
             html = r.html
@@ -147,7 +175,7 @@ export async function POST(req: Request) {
           await step("code", "增量修改现有代码", async () => {
             const buildUser = (extra: string) =>
               `${historyBlock}【当前完整 HTML】\n${oldHtml}\n\n【本轮修改指令】\n${prompt.trim()}\n\n${extra}输出修改后的完整 HTML 文档。`
-            const r1 = await completeHtml(client, REVISE_SYSTEM, buildUser(""))
+            const r1 = await completeHtml(client, REVISE_SYSTEM, buildUser(""), { signal })
             let t = r1.tokens
             let candidate = r1.html
             if (!htmlChanged(oldHtml, candidate)) {
@@ -158,7 +186,7 @@ export async function POST(req: Request) {
                 buildUser(
                   "注意：你上一次输出的 HTML 与旧版本完全一致，这是严格禁止的。这次必须把本轮指令要求的变化真正写进代码里（至少修改对应结构/样式/脚本），并保证改完之后所有交互依然可用。\n\n",
                 ),
-                { temperature: 0.7 },
+                { temperature: 0.7, signal },
               )
               t += r2.tokens
               candidate = r2.html
@@ -191,7 +219,7 @@ export async function POST(req: Request) {
                 `【自动检查发现的问题】\n${audit.issues.map((x, i) => `${i + 1}. ${x}`).join("\n")}\n\n` +
                   (revise ? `【本轮用户修改指令（必须保留其效果）】\n${prompt.trim()}\n\n` : "") +
                   `【当前完整 HTML】\n${html}\n\n请逐条修复上述问题：移除外链资源并改为内联实现；为未绑定事件的按钮/链接补齐真实交互或移除无用控件；保持原有功能、视觉${revise ? "以及本轮用户要求的修改" : ""}不变。输出修复后的完整 HTML 文档。`,
-                { temperature: 0.2 },
+                { temperature: 0.2, signal },
               )
               repairTokens = fix.tokens
               if (looksLikeHtml(fix.html) && fix.html.length > minLen && (!revise || htmlChanged(project.html, fix.html))) {
@@ -213,7 +241,8 @@ export async function POST(req: Request) {
           return { detail: summary.join("；"), tokens: repairTokens }
         })
 
-        // —— 落库 ——
+        // —— 落库（用户已停止则不保存，避免刷新后凭空出现产物）——
+        ensureAlive()
         await repo.updateProject(projectId, { html, title })
         await repo.addVersion(projectId, html, revise ? "改稿" : "初始版本")
         const assistant = await repo.addMessage(projectId, "assistant", `已生成「${title}」，可在右侧预览中体验与继续改稿。`, JSON.stringify({ steps, tokens }))
@@ -228,11 +257,18 @@ export async function POST(req: Request) {
           messageId: assistant.id,
         })
       } catch (err) {
+        // 用户主动停止：不写错误消息、不回传事件
+        if (cancelled) return
         const message = err instanceof Error ? err.message : String(err)
         send({ type: "error", message: `生成失败：${message}` })
         await repo.addMessage(projectId, "error", `生成失败：${message}`, undefined)
       } finally {
-        controller.close()
+        signal.removeEventListener("abort", onAbort)
+        try {
+          controller.close()
+        } catch {
+          /* 连接已关闭 */
+        }
       }
     },
   })
