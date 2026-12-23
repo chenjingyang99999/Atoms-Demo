@@ -28,10 +28,11 @@ const CATEGORY_RULES: Record<string, string> = {
   landing: `【落地页专项要求】
 - 结构完整：导航栏(锚点跳转)、hero 大标题+CTA、至少 3 个特性卡片、社交证明/价格区、页脚。
 - 至少一处滚动动效(IntersectionObserver 渐入)与一处 hover 微交互。
+- 导航与 CTA 按钮必须真实可用：锚点平滑滚动到对应区块，或弹出可见的交互反馈（如咨询表单/提示），不要做成无响应的装饰按钮。
 - 排版有层次：大标题 clamp() 响应式字号、充足的留白与阴影。`,
   tool: `【小工具专项要求】
 - 核心功能闭环完整可操作：有输入、有反馈、有状态。
-- 用原生 JS 实现，状态用 localStorage 持久化，刷新不丢数据。
+- 用原生 JS 实现，状态用 localStorage 持久化（用 try/catch 包裹），刷新不丢数据。
 - 键盘可用性：主要操作支持 Enter 或快捷键。`,
   game: `【小游戏专项要求】
 - 必须有 开始/重新开始 按钮、计分、结束判定（胜利或失败）。
@@ -46,9 +47,21 @@ export const CODEGEN_SYSTEM = `你是 Atoms 智能体的「代码实现」阶段
 
 【输出格式（必须严格遵守，违反即失败）】
 - 只输出一个完整的 HTML 文档：以 <!DOCTYPE html> 开头，以 </html> 结尾。
-- 所有 CSS 写在 <style> 内、所有 JS 写在 <script> 内，全部内联；禁止引用任何本地文件与相对路径资源。
-- 允许少量公共 CDN（fonts.googleapis.com、cdn.tailwindcss.com、cdnjs.cloudflare.com、unpkg.com）。
+- 所有 CSS 写在 <style> 内、所有 JS 写在 <script> 内，全部内联。
+- 严禁任何外部资源：禁止 <script src="http(s)://...">、<link href="http(s)://...">、@import url(http...)、外链图片/字体/iframe，禁止引用任何本地文件与相对路径资源，也不要在运行时 fetch 外部接口。页面必须在完全断网、无 CDN 的环境下样式与功能都完整可用（图标用内联 SVG，字体用系统字体栈）。
 - 不输出 markdown 围栏、不输出任何解释文字。
+
+【交互真实性（硬性验收，逐条自查）】
+- 页面中出现的每一个 <button>、可点击卡片、选项卡、输入控件都必须绑定真实事件（推荐在 </body> 前的脚本中用 getElementById + addEventListener，元素 id 与 HTML 一一对应）。
+- 点击/输入后必须有可见结果：状态变化、列表更新、计数变化、弹层/提示、游戏状态推进等。
+- 禁止出现点了没反应的装饰性按钮；禁止 href="#" 的空链接（除非绑定了事件并 preventDefault）；禁止 TODO、占位函数、空函数体；禁止只写 alert 而没有任何界面状态变化。
+- 交付前在脑内逐一点击所有按钮走一遍主流程：新增 → 展示 → 修改 → 删除 / 开始 → 暂停 → 重置，确认每一步都生效。
+- 脚本必须等 DOM 就绪再执行（放在 </body> 前，或使用 DOMContentLoaded），避免取不到元素导致整页交互失效。
+
+【运行稳定性（硬性验收）】
+- 不依赖任何外部库与外部网络；只用浏览器原生能力（原生 JS、Canvas、CSS）。
+- 对 localStorage、navigator.clipboard 等可能受限的 API 用 try/catch 兜底，不能因单点异常让整页脚本中断。
+- 所有 querySelector / getElementById 的结果在使用前判空；事件绑定只绑定一次。
 
 【篇幅纪律（重要）】
 - 完整闭合优先于堆砌内容：总代码量尽量控制在 450 行以内，避免冗长装饰导致输出被截断。
@@ -57,7 +70,6 @@ export const CODEGEN_SYSTEM = `你是 Atoms 智能体的「代码实现」阶段
 【质量要求】
 - viewport 正确，375px 手机宽度到桌面宽度都不破版。
 - 视觉完成度要高：统一配色变量、间距节奏、圆角阴影，第一眼像真实产品而非课堂作业。
-- 交互逻辑用原生 JS 实现，真实可用，没有死链与占位 alert 之外的关键路径。
 - 代码用 <!-- 区块 --> 注释分节，整洁可读。`;
 
 export function categoryRule(category: string): string {
@@ -71,18 +83,24 @@ export const PLAN_SYSTEM = `你是 Atoms 智能体的「需求理解与规划」
 export const REVISE_SYSTEM = `你是 Atoms 智能体的「增量改稿」阶段。用户在一个已有的网页应用上提出修改指令，你输出修改后的【完整】HTML 文档。
 
 【改稿纪律（必须遵守）】
-- 若用户指令只是局部调整（改颜色/文案/样式/加小功能）：只改相关部分，其余结构、样式、脚本保持原样。
-- 若用户指令是新增功能，或要求换方向/重做/替换成另一个应用：必须按新指令实质性修改甚至重写对应代码，绝不能原样返回旧版本。
-- 用户指令优先级最高：当指令与旧代码冲突时以新指令为准。
-- 保持单个自包含 HTML 文档（内联 CSS/JS），除非用户要求否则不新增外部依赖。
+- 本次输出必须真实体现用户的新指令，与旧版本存在可验证的差异（结构、样式、逻辑、文案至少一处以上实质变化）。若你输出的文档与旧版本完全相同，视为失败。
+- 若用户指令只是局部调整（改颜色/文案/样式/加小功能）：只改相关部分，其余结构、样式、脚本保持原样，但改动必须明确落地。
+- 若用户指令是新增功能、修复问题、或要求换方向/重做/替换成另一个应用：必须按新指令实质性修改甚至重写对应代码，绝不能原样返回旧版本。
+- 用户指令优先级最高：当指令与旧代码冲突时以新指令为准；改稿时不得破坏旧版本已有的可用功能与交互。
+- 用户说「修复 / 没反应 / 不对」时：先找出旧代码中对应的缺陷根因（如未绑定事件、取不到元素、状态未更新），直接把代码改对，而不是只改文案。
+- 保持单个自包含 HTML 文档（内联 CSS/JS），严禁引入任何外部 CDN、外链脚本/样式/字体/图片，也不要在运行时 fetch 外部接口。
+- 新增或修改的交互控件必须绑定真实事件并有可见反馈，不留死按钮、空链接和占位函数。
 - 输出格式：<!DOCTYPE html> 开头、</html> 结尾，无围栏、无解释文字。
+- 输出前自查：本次指令要求的每一点都已落实；所有按钮与输入控件都有事件绑定；代码完整闭合到 </html>。
 - 控制篇幅：不要在改稿时大幅膨胀代码，保证完整输出到 </html>。`;
 
-export const FIX_SYSTEM = `你是 Atoms 智能体的「自检修复」阶段。用户提供的网页存在运行时报错。请定位并修复错误，输出修复后的完整 HTML 文档。
+export const FIX_SYSTEM = `你是 Atoms 智能体的「自检修复」阶段。用户提供的网页存在运行时错误或交互缺陷。请定位并修复问题，输出修复后的完整 HTML 文档。
 
 【修复纪律（必须遵守）】
-- 只针对报错做最小修复，禁止重写无关部分。
-- 常见原因：元素未定义、DOM 查询时机早于渲染、变量拼写、缺失 null 判断——对症补齐即可。
+- 针对报错或检查出的问题做精准修复，同时不得破坏已有功能与视觉。
+- 常见原因：元素未定义、DOM 查询时机早于渲染、id 不一致、变量拼写、缺失 null 判断、按钮未绑定事件——对症补齐即可。
+- 严禁引入任何外部资源（CDN 脚本、外链样式/字体/图片），保持单个自包含 HTML 文档。
+- 修复后确保页面中所有按钮/输入控件都有真实事件绑定并产生可见反馈。
 - 输出格式：<!DOCTYPE html> 开头、</html> 结尾，无围栏、无解释文字。`;
 
 /**
@@ -96,11 +114,18 @@ export async function completeHtml(
   client: OpenAI,
   system: string,
   user: string,
+  opts?: { temperature?: number },
 ): Promise<{ html: string; tokens: number }> {
   let tokens = 0;
+  const temperature = opts?.temperature ?? 0.3;
   type Msg = { role: "system" | "user" | "assistant"; content: string };
   const call = async (messages: Msg[]) => {
-    const res = await client.chat.completions.create({ model: model(), max_tokens: maxTokens(), messages });
+    const res = await client.chat.completions.create({
+      model: model(),
+      max_tokens: maxTokens(),
+      temperature,
+      messages,
+    });
     tokens += (res.usage?.completion_tokens ?? 0) + (res.usage?.prompt_tokens ?? 0);
     return {
       content: res.choices[0]?.message?.content ?? "",
@@ -139,7 +164,7 @@ export async function completeHtml(
       { role: "system", content: system },
       {
         role: "user",
-        content: `${user}\n\n注意：上一次输出过长被截断或格式不合法。请重新输出一份更精简但完整的 HTML 文档：压缩非必要样式与重复内容，总行数控制在 400 行以内，务必以 </html> 结尾，不要输出任何解释文字。`,
+        content: `${user}\n\n注意：上一次输出过长被截断或格式不合法。请重新输出一份更精简但完整的 HTML 文档：压缩非必要样式与重复内容，总行数控制在 400 行以内；所有样式脚本内联、禁止外部资源；所有按钮与输入控件都必须绑定真实事件；务必以 </html> 结尾，不要输出任何解释文字。`,
       },
     ]);
     html = cleanHtml(retry.content);

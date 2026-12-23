@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { repo } from "@/lib/store"
-import { getClient, model, CODEGEN_SYSTEM, PLAN_SYSTEM, REVISE_SYSTEM, categoryRule, completeHtml } from "@/lib/llm"
-import { looksLikeHtml } from "@/lib/html"
+import { getClient, model, CODEGEN_SYSTEM, PLAN_SYSTEM, REVISE_SYSTEM, FIX_SYSTEM, categoryRule, completeHtml } from "@/lib/llm"
+import { looksLikeHtml, htmlChanged, auditHtml } from "@/lib/html"
 import type { AgentStep, StreamEvent } from "@/lib/types"
 
 export const dynamic = "force-dynamic"
@@ -49,6 +49,14 @@ export async function POST(req: Request) {
       { status: 503 },
     )
   }
+
+  // 取历史用户指令，供多轮改稿保持上下文一致
+  const history = await repo.listMessages(projectId)
+  const priorPrompts = history
+    .filter((m) => m.role === "user")
+    .slice(-5)
+    .map((m) => m.content.replace(/\s+/g, " ").trim().slice(0, 100))
+    .filter(Boolean)
 
   // 用户消息立刻落库（中断生成也保留现场）
   await repo.addMessage(projectId, "user", prompt.trim())
@@ -128,18 +136,37 @@ export async function POST(req: Request) {
           })
         } else {
           // —— 增量改稿路径 ——
+          const oldHtml = project.html
+          const historyBlock = priorPrompts.length
+            ? `【此前已提交的修改指令（仅供保持上下文一致，不要重复执行）】\n${priorPrompts.map((p) => `- ${p}`).join("\n")}\n\n`
+            : ""
           await step("understand", "理解改稿指令", async () => ({
             detail: prompt.trim().slice(0, 40),
             tokens: 0,
           }))
           await step("code", "增量修改现有代码", async () => {
-            const r = await completeHtml(
-              client,
-              REVISE_SYSTEM,
-              `【当前完整 HTML】\n${project.html}\n\n【用户改稿指令】\n${prompt}\n\n输出修改后的完整 HTML 文档。`,
-            )
-            const t = r.tokens
-            html = r.html
+            const buildUser = (extra: string) =>
+              `${historyBlock}【当前完整 HTML】\n${oldHtml}\n\n【本轮修改指令】\n${prompt.trim()}\n\n${extra}输出修改后的完整 HTML 文档。`
+            const r1 = await completeHtml(client, REVISE_SYSTEM, buildUser(""))
+            let t = r1.tokens
+            let candidate = r1.html
+            if (!htmlChanged(oldHtml, candidate)) {
+              // 模型原样返回旧版本：升级为强制重写（更高随机性 + 强约束），确保多轮改稿真的生效
+              const r2 = await completeHtml(
+                client,
+                `${REVISE_SYSTEM}\n\n【强制重写】你上一次的输出与旧版本完全相同，属于失败。本次必须实际修改代码并产生可验证的差异，必要时重写相关区块甚至整页。`,
+                buildUser(
+                  "注意：你上一次输出的 HTML 与旧版本完全一致，这是严格禁止的。这次必须把本轮指令要求的变化真正写进代码里（至少修改对应结构/样式/脚本），并保证改完之后所有交互依然可用。\n\n",
+                ),
+                { temperature: 0.7 },
+              )
+              t += r2.tokens
+              candidate = r2.html
+              if (!htmlChanged(oldHtml, candidate)) {
+                throw new Error("改稿未生效：模型连续两次输出与旧版本一致，请重试或换一种更明确的改法描述")
+              }
+            }
+            html = candidate
             return { detail: `${t} tokens`, tokens: t }
           })
         }
@@ -148,13 +175,42 @@ export async function POST(req: Request) {
           throw new Error("模型未返回有效的 HTML 文档（缺少 <!DOCTYPE html> 或 </html>）")
         }
 
-        // —— Agent 步骤 4：自检 ——
+        // —— Agent 步骤 4：产物自检（结构 + 外链资源 + 死按钮检查，发现问题自动修复一轮）——
         await step("verify", "产物自检", async () => {
           // 改稿可能只做局部微调（文档本身就很短），因此改稿路径只校验结构合法性
           const minLen = revise ? 200 : 500
-          const ok = looksLikeHtml(html) && html.length > minLen
-          if (!ok) throw new Error("产物过于简短，判定为生成失败")
-          return { detail: `✓ 结构完整，${(html.length / 1024).toFixed(1)} KB 自包含 HTML；预览端还有运行时错误监控兜底`, tokens: 0 }
+          if (!looksLikeHtml(html) || html.length <= minLen) throw new Error("产物过于简短或不完整，判定为生成失败")
+          let audit = auditHtml(html)
+          let repairTokens = 0
+          let repaired = false
+          if (!audit.ok) {
+            try {
+              const fix = await completeHtml(
+                client,
+                FIX_SYSTEM,
+                `【自动检查发现的问题】\n${audit.issues.map((x, i) => `${i + 1}. ${x}`).join("\n")}\n\n` +
+                  (revise ? `【本轮用户修改指令（必须保留其效果）】\n${prompt.trim()}\n\n` : "") +
+                  `【当前完整 HTML】\n${html}\n\n请逐条修复上述问题：移除外链资源并改为内联实现；为未绑定事件的按钮/链接补齐真实交互或移除无用控件；保持原有功能、视觉${revise ? "以及本轮用户要求的修改" : ""}不变。输出修复后的完整 HTML 文档。`,
+                { temperature: 0.2 },
+              )
+              repairTokens = fix.tokens
+              if (looksLikeHtml(fix.html) && fix.html.length > minLen && (!revise || htmlChanged(project.html, fix.html))) {
+                html = fix.html
+                audit = auditHtml(html)
+                repaired = true
+              }
+            } catch {
+              /* 修复调用失败时保留原产物，在自检详情中标注问题 */
+            }
+          }
+          const summary = [`✓ 结构完整，${(html.length / 1024).toFixed(1)} KB 自包含 HTML`]
+          if (!audit.issues.some((x) => x.includes("外部资源"))) summary.push("无外链，断网可运行")
+          if (audit.buttons > 0 && !audit.issues.some((x) => x.includes("无响应") || x.includes("事件绑定"))) {
+            summary.push(`交互控件 ${audit.buttons} 个均已绑定事件`)
+          }
+          if (repaired) summary.push("已自动修复检查发现的问题")
+          if (audit.issues.length) summary.push(`仍提示：${audit.issues.join("；").slice(0, 80)}`)
+          return { detail: summary.join("；"), tokens: repairTokens }
         })
 
         // —— 落库 ——

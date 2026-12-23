@@ -30,7 +30,8 @@ export async function POST(req: Request) {
     const r = await completeHtml(
       client,
       FIX_SYSTEM,
-      `【报错信息】\n${error}\n\n【当前完整 HTML】\n${project.html}\n\n输出修复后的完整 HTML 文档。`,
+      `【报错信息】\n${error}\n\n【当前完整 HTML】\n${project.html}\n\n请先修复上述报错，并确保：所有按钮/输入控件都有真实事件绑定、不引入任何外部 http(s) 资源、输出完整可运行的完整 HTML 文档。`,
+      { temperature: 0.2 },
     )
     const html = r.html
     if (!looksLikeHtml(html)) throw new Error("修复输出不是有效 HTML")
