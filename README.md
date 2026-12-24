@@ -2,13 +2,14 @@
 
 输入一句自然语言需求，一个多步骤智能体在浏览器里实时展示它的思考与工作过程（理解需求 → 制定计划 → 编写代码 → 产物自检），最终产出一份**自包含的单文件 HTML 应用**，可直接预览、继续改稿、一键分享。
 
-> ROOT 笔试实战项目 · Next.js App Router + DeepSeek LLM · 前后端均跑在一个 Next.js 项目里
+> Next.js App Router + DeepSeek LLM · 前后端均跑在一个 Next.js 项目里
 
 ## 功能
 
 - **一句话生成完整应用**：落地页 / 小工具 / 小游戏，产物是零依赖、双击即开的单文件 HTML（inline CSS/JS，无外部构建）。
 - **Agent 过程可视化**：生成过程不是黑盒「转圈」，左侧时间线逐步点亮理解/计划/编码/自检四步，含 token 计数与耗时。
-- **多轮改稿**：产物生成后继续对话（"把主题色改成暗黑"、"加一个 BMI 计算历史记录"），智能体增量修改现有代码。
+- **多轮改稿**：产物生成后继续对话（"把主题色改成暗黑"、"加一个 BMI 计算历史记录"），智能体增量修改现有代码；模型若原样返回旧版本会被判定失败并强制重写。
+- **服务端沙箱运行验收**：产物保存前在 jsdom 隔离环境中真实执行脚本、采集运行时异常、自动点击主操作按钮做交互冒烟，不通过则回灌错误自动修复并复验。
 - **预览错误自修复闭环**：预览 iframe 内注入运行时错误监控（`window.onerror` postMessage 上报），检测到报错自动调用 `/api/fix` 让 LLM 修复并重渲染，最多 2 轮。
 - **分享链接**：每个应用可生成只读公开链接 `/share/[id]`，无需登录即可访问。
 - **版本历史与回滚**：每次生成/改稿/修复都存版本快照，可一键回滚任意历史版本。
@@ -21,10 +22,22 @@
 - **成本闸门**：匿名身份 + 自然日 30 次生成上限（`DAILY_LIMIT`），防止公开链接被刷爆。
 - **诚实报错**：未配置 Key 时返回明确的 503 `NO_KEY` 提示，而不是渲染假页面冒充生成结果。
 
+## 产物验收：服务端沙箱运行 + 运行时修复
+
+生成不是「写出来就直接存」，而是一条可验证的验收链路：
+
+1. **静态审计**（`lib/html.ts` → `auditHtml`）：检查 HTML 结构闭合、是否引用外部 CDN/外链资源（产物必须完全内联、断网可运行）、按钮与空链接是否绑定事件。
+2. **服务端沙箱运行**（`lib/runtime-check.ts` → `runHtmlInSandbox`）：把产物放进 jsdom 隔离环境**真实执行**——不加载任何外部资源、不访问网络；执行内联脚本，采集未捕获异常、`window.onerror` 与 `console.error`；随后对主要交互控件做**点击冒烟**（自动填写输入框 → 点击主操作按钮 → 断言 DOM 是否产生可见变化），输出运行时验收报告（耗时、交互通过项、问题列表）。
+3. **运行时自动修复**：验收不通过时，把运行时错误回灌给 LLM 做定向修复，修复后重新执行静态审计与沙箱验收，只有问题数下降才采纳新版本。
+4. **结论可追溯**：验收报告随 Agent 步骤和消息元数据一起落库，前端时间线展示每一步耗时与验收结论。
+
+浏览器侧还有一层兜底：预览 iframe 注入错误监控（`window.onerror` → `postMessage`），发现运行时报错自动调用 `/api/fix` 修复并重渲染（最多 2 轮）。
+
 ## 技术栈
 
 - **框架**：Next.js 16 (App Router, Turbopack) + TypeScript + Tailwind CSS v4
 - **LLM**：DeepSeek Chat（`deepseek-chat`），NDJSON 流式 Agent 步骤事件
+- **产物验收**：jsdom 服务端沙箱（运行生成代码 + 交互冒烟）
 - **持久化**：sql.js (SQLite WASM)，`data/atoms.db`
 - **包管理**：pnpm
 
@@ -43,7 +56,7 @@ pnpm dev
 ## 持久化：SQLite / Supabase
 
 - **默认（本地开发）**：sql.js（SQLite WASM）落盘 `data/atoms.db`，项目 / 消息 / 版本 / 限流计数四张表。
-- **线上（Vercel）：Supabase**。在 Supabase 控制台 SQL Editor 运行 [supabase/schema.sql](supabase/schema.sql) 建表，然后在环境变量配置 `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`（仅服务端使用，不进前端）。
+- **线上：Supabase**。在 Supabase 控制台 SQL Editor 运行 [supabase/schema.sql](supabase/schema.sql) 建表，然后在环境变量配置 `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`（仅服务端使用，不进前端）。
 - 两个后端实现同一个 `Repo` 接口（`lib/store.ts`），对上层 API 路由完全透明。
 
 ## API 一览
@@ -62,7 +75,7 @@ pnpm dev
 pnpm build && pnpm start
 ```
 
-Vercel 部署时需配置环境变量：`DEEPSEEK_API_KEY`、`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`（`MAX_TOKENS` 默认 8192、`DAILY_LIMIT` 默认 30）。
+线上运行在 EdgeOne Pages（Node 22 运行时，`/api/generate` 显式声明 `runtime = "nodejs"`），需要配置环境变量：`DEEPSEEK_API_KEY`、`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`（`MAX_TOKENS` 默认 8192、`DAILY_LIMIT` 默认 30）。`jsdom` 随函数一起打包，用于服务端沙箱运行验收。
 
 ## 已知限制
 

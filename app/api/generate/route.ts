@@ -2,10 +2,12 @@ import { NextResponse } from "next/server"
 import { repo } from "@/lib/store"
 import { getClient, model, CODEGEN_SYSTEM, PLAN_SYSTEM, REVISE_SYSTEM, FIX_SYSTEM, categoryRule, completeHtml } from "@/lib/llm"
 import { looksLikeHtml, htmlChanged, auditHtml } from "@/lib/html"
+import { runHtmlInSandbox, type RuntimeReport } from "@/lib/runtime-check"
 import type { AgentStep, StreamEvent } from "@/lib/types"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 300
+export const runtime = "nodejs"
 
 function bad(message: string) {
   return NextResponse.json({ error: message }, { status: 400 })
@@ -116,6 +118,7 @@ export async function POST(req: Request) {
 
       let title = project.title
       let plan: string[] = []
+      let runtimeReport: RuntimeReport | null = null
       let category = "general"
       let html = ""
 
@@ -203,7 +206,7 @@ export async function POST(req: Request) {
           throw new Error("模型未返回有效的 HTML 文档（缺少 <!DOCTYPE html> 或 </html>）")
         }
 
-        // —— Agent 步骤 4：产物自检（结构 + 外链资源 + 死按钮检查，发现问题自动修复一轮）——
+        // —— Agent 步骤 4：产物自检（结构 + 外链 + 服务端沙箱实际运行验收，不通过自动修复）——
         await step("verify", "产物自检", async () => {
           // 改稿可能只做局部微调（文档本身就很短），因此改稿路径只校验结构合法性
           const minLen = revise ? 200 : 500
@@ -231,13 +234,52 @@ export async function POST(req: Request) {
               /* 修复调用失败时保留原产物，在自检详情中标注问题 */
             }
           }
+
+          // —— 服务端沙箱运行验收：真实执行产物脚本、采集异常、点击冒烟 ——
+          ensureAlive()
+          let runtime = await runHtmlInSandbox(html)
+          let runtimeRepaired = false
+          if (!runtime.ok) {
+            try {
+              ensureAlive()
+              const fix = await completeHtml(
+                client,
+                FIX_SYSTEM,
+                `【服务端沙箱运行验收发现的问题】\n${runtime.problems.map((x, i) => `${i + 1}. ${x.message}`).join("\n")}\n\n` +
+                  (revise ? `【本轮用户修改指令（必须保留其效果）】\n${prompt.trim()}\n\n` : "") +
+                  `【当前完整 HTML】\n${html}\n\n请针对上述运行时错误修复代码（元素判空、事件绑定、状态更新等），保持功能与视觉不变，禁止引入任何外部资源。输出修复后的完整 HTML 文档。`,
+                { temperature: 0.2, signal },
+              )
+              repairTokens += fix.tokens
+              if (looksLikeHtml(fix.html) && fix.html.length > minLen && (!revise || htmlChanged(project.html, fix.html))) {
+                const candidate = fix.html
+                const candidateAudit = auditHtml(candidate)
+                const candidateRuntime = await runHtmlInSandbox(candidate)
+                if (candidateRuntime.ok || candidateRuntime.problems.length < runtime.problems.length) {
+                  html = candidate
+                  audit = candidateAudit
+                  runtime = candidateRuntime
+                  runtimeRepaired = true
+                }
+              }
+            } catch {
+              /* 修复失败则保留原始验收结论 */
+            }
+          }
+
           const summary = [`✓ 结构完整，${(html.length / 1024).toFixed(1)} KB 自包含 HTML`]
           if (!audit.issues.some((x) => x.includes("外部资源"))) summary.push("无外链，断网可运行")
           if (audit.buttons > 0 && !audit.issues.some((x) => x.includes("无响应") || x.includes("事件绑定"))) {
             summary.push(`交互控件 ${audit.buttons} 个均已绑定事件`)
           }
-          if (repaired) summary.push("已自动修复检查发现的问题")
-          if (audit.issues.length) summary.push(`仍提示：${audit.issues.join("；").slice(0, 80)}`)
+          if (repaired) summary.push("已按静态检查自动修复")
+          summary.push(
+            `${runtime.ok ? "沙箱运行验收通过" : "沙箱运行仍有问题"}（${runtime.ms}ms，交互冒烟 ${runtime.checks.filter((c) => c.ok).length}/${runtime.checks.length}）`,
+          )
+          if (runtimeRepaired) summary.push("已按运行时错误自动修复并复验")
+          if (!runtime.ok) summary.push(runtime.problems.map((p) => p.message).join("；").slice(0, 100))
+          if (audit.issues.length) summary.push(`静态提示：${audit.issues.join("；").slice(0, 80)}`)
+          runtimeReport = runtime
           return { detail: summary.join("；"), tokens: repairTokens }
         })
 
@@ -245,7 +287,7 @@ export async function POST(req: Request) {
         ensureAlive()
         await repo.updateProject(projectId, { html, title })
         await repo.addVersion(projectId, html, revise ? "改稿" : "初始版本")
-        const assistant = await repo.addMessage(projectId, "assistant", `已生成「${title}」，可在右侧预览中体验与继续改稿。`, JSON.stringify({ steps, tokens }))
+        const assistant = await repo.addMessage(projectId, "assistant", `已生成「${title}」，可在右侧预览中体验与继续改稿。`, JSON.stringify({ steps, tokens, runtime: runtimeReport }))
 
         send({
           type: "result",
