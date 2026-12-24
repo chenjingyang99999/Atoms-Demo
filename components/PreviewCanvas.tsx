@@ -19,11 +19,19 @@ export default function PreviewCanvas({ html, onRuntimeError, fixStatus }: Props
   const openWinAt = useRef(0)
   const errorBuf = useRef<string[]>([])
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const iframeRef = useRef<HTMLIFrameElement | null>(null)
+  // 用 ref 持有最新回调：避免 onRuntimeError 变化导致监听器反复重建、把待聚合的错误计时器清掉
+  const onErrorRef = useRef(onRuntimeError)
+  useEffect(() => {
+    onErrorRef.current = onRuntimeError
+  }, [onRuntimeError])
 
   const sandboxed = useMemo(() => injectMonitor(html), [html])
 
   useEffect(() => {
     function onMessage(e: MessageEvent) {
+      // 只接受当前预览 iframe 发来的错误，忽略「新窗口打开」等其他来源
+      if (iframeRef.current && e.source !== iframeRef.current.contentWindow) return
       const d = e.data as { __atomsPreview?: string; message?: string }
       if (!d || d.__atomsPreview !== "error" || !d.message) return
       errorBuf.current.push(d.message)
@@ -32,7 +40,7 @@ export default function PreviewCanvas({ html, onRuntimeError, fixStatus }: Props
       timer.current = setTimeout(() => {
         const merged = [...new Set(errorBuf.current)].slice(0, 3).join("\n")
         errorBuf.current = []
-        if (merged) onRuntimeError?.(merged)
+        if (merged) onErrorRef.current?.(merged)
       }, 2000)
     }
     window.addEventListener("message", onMessage)
@@ -40,10 +48,15 @@ export default function PreviewCanvas({ html, onRuntimeError, fixStatus }: Props
       window.removeEventListener("message", onMessage)
       if (timer.current) clearTimeout(timer.current)
     }
-  }, [onRuntimeError])
+  }, [])
 
-  // html 变化即视为一次全新渲染
+  // html 变化即视为一次全新渲染：清掉旧版本尚未触发的报错聚合，避免用旧错误去修新版本
   useEffect(() => {
+    if (timer.current) {
+      clearTimeout(timer.current)
+      timer.current = null
+    }
+    errorBuf.current = []
     setRefreshKey((k) => k + 1)
   }, [html])
 
@@ -113,6 +126,7 @@ export default function PreviewCanvas({ html, onRuntimeError, fixStatus }: Props
         {view === "preview" ? (
           html ? (
             <iframe
+              ref={iframeRef}
               key={refreshKey}
               srcDoc={sandboxed}
               title="生成产物预览"

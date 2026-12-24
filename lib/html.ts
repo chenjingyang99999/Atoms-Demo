@@ -23,6 +23,14 @@ export function htmlChanged(before: string, after: string): boolean {
   return norm(before) !== norm(after);
 }
 
+/** 稳定的内容指纹（djb2 + 长度），用于判断「同一版本」的场景去重 */
+export function hashHtml(html: string): string {
+  const s = html || "";
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36) + ":" + s.length.toString(36);
+}
+
 export interface HtmlAudit {
   ok: boolean;
   issues: string[];

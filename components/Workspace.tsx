@@ -38,6 +38,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
   const runningRef = useRef(false)
   const sharingRef = useRef(false)
   const rollingBackRef = useRef(false)
+  const fixingRef = useRef(false)
   const fixCount = useRef(0)
   const autoStarted = useRef(false)
   const msgEndRef = useRef<HTMLDivElement>(null)
@@ -60,6 +61,10 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
       setMessages(r.messages)
       setHtml(r.project.html)
       setVersions(r.versions)
+      // 每次重新加载项目都视为新的会话：重置自动修复轮次与状态
+      fixCount.current = 0
+      fixingRef.current = false
+      setFixStatus("idle")
       // 恢复上次的 Agent 步骤时间线
       const lastAssistant = [...r.messages].reverse().find((m) => m.role === "assistant" && m.meta)
       if (lastAssistant?.meta) {
@@ -232,56 +237,62 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
     }
   }, [autoPrompt, project, messages.length, generate])
 
-  /** 自修复闭环（前端侧）：预览错误 → /api/fix → 重渲染，最多 2 轮 */
+  /** 自修复闭环（前端侧）：预览错误 → /api/fix（服务端修复 + 沙箱复验）→ 重渲染，最多 2 轮 */
   const onRuntimeError = useCallback(
     async (error: string) => {
-      if (!html || running || fixStatus === "fixing") return
+      if (!html || running || fixingRef.current) return
       if (fixCount.current >= 2) {
         setFixStatus("failed")
         notify("已生成，但预览仍有报错；可手动改稿或在新窗口打开查看", "error")
         return
       }
+      fixingRef.current = true
       fixCount.current += 1
+      const round = fixCount.current
+      const stepKey = `fix-${round}`
+      const markStep = (status: "done" | "failed", detail: string) =>
+        setSteps((prev) => prev.map((s) => (s.key === stepKey ? { ...s, status, detail } : s)))
       setFixStatus("fixing")
       setSteps((prev) => [
         ...prev,
-        { key: `fix-${fixCount.current}`, name: `自检修复（第 ${fixCount.current} 轮）`, status: "running", detail: error.slice(0, 60) },
+        { key: stepKey, name: `自检修复（第 ${round} 轮）`, status: "running", detail: error.slice(0, 60) },
       ])
+      let failed = false
       try {
         const r = await api<{ ok: boolean; html: string }>("/api/fix", {
           method: "POST",
           body: JSON.stringify({ projectId, error }),
         })
-        if (r.ok) {
-          setHtml(r.html)
-          setProject((p) => (p ? { ...p, html: r.html } : p))
-          setSteps((prev) =>
-            prev.map((s) => (s.key === `fix-${fixCount.current}` ? { ...s, status: "done", detail: "已自动修复并重渲染" } : s)),
-          )
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: -Date.now(),
-              projectId,
-              role: "assistant",
-              content: "预览检测到运行时错误，已自动修复并重新渲染。",
-              meta: null,
-              createdAt: Date.now(),
-            },
-          ])
-          refreshVersions()
-          // 修复后如仍有报错，下一轮 onRuntimeError 会继续（最多 2 轮）
-        }
+        if (!r.ok) throw new Error("自动修复未通过服务端沙箱复验，已保留原版本")
+        setHtml(r.html)
+        setProject((p) => (p ? { ...p, html: r.html } : p))
+        markStep("done", "已通过服务端沙箱复验并重渲染")
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: -Date.now(),
+            projectId,
+            role: "assistant",
+            content: "预览检测到运行时错误，已自动修复并通过服务端沙箱复验，重新渲染。",
+            meta: null,
+            createdAt: Date.now(),
+          },
+        ])
+        refreshVersions()
+        // 若新版本渲染后仍有报错，下一轮 onRuntimeError 会继续（最多 2 轮）；修复成功后计数器不重置，避免无限循环
       } catch (e) {
+        failed = true
+        const msg = e instanceof Error ? e.message : "请稍后重试"
         setFixStatus("failed")
-        setSteps((prev) =>
-          prev.map((s) => (s.key === `fix-${fixCount.current}` ? { ...s, status: "failed", detail: (e as Error).message.slice(0, 60) } : s)),
-        )
+        markStep("failed", msg.slice(0, 60))
+        notify(`自动修复未生效：${msg.slice(0, 60)}`, "error")
       } finally {
-        if (fixStatus !== "failed") setFixStatus("idle")
+        fixingRef.current = false
+        // 成功则回到 idle；失败保持 failed 状态直到下次生成/重试
+        if (!failed) setFixStatus("idle")
       }
     },
-    [html, running, fixStatus, projectId, refreshVersions, notify],
+    [html, running, projectId, refreshVersions, notify],
   )
 
   async function share() {

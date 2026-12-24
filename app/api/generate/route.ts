@@ -216,6 +216,7 @@ export async function POST(req: Request) {
           let repaired = false
           if (!audit.ok) {
             try {
+              const beforeIssues = audit.issues.length
               const fix = await completeHtml(
                 client,
                 FIX_SYSTEM,
@@ -226,9 +227,13 @@ export async function POST(req: Request) {
               )
               repairTokens = fix.tokens
               if (looksLikeHtml(fix.html) && fix.html.length > minLen && (!revise || htmlChanged(project.html, fix.html))) {
-                html = fix.html
-                audit = auditHtml(html)
-                repaired = true
+                const candidateAudit = auditHtml(fix.html)
+                // 只接受问题数严格减少的修复结果，避免越修越差
+                if (candidateAudit.issues.length < beforeIssues) {
+                  html = fix.html
+                  audit = candidateAudit
+                  repaired = true
+                }
               }
             } catch {
               /* 修复调用失败时保留原产物，在自检详情中标注问题 */
@@ -255,7 +260,11 @@ export async function POST(req: Request) {
                 const candidate = fix.html
                 const candidateAudit = auditHtml(candidate)
                 const candidateRuntime = await runHtmlInSandbox(candidate)
-                if (candidateRuntime.ok || candidateRuntime.problems.length < runtime.problems.length) {
+                // 采纳条件：运行时问题严格减少（或通过），且静态审计不退化，且有实质改动
+                const runtimeBetter =
+                  candidateRuntime.ok || candidateRuntime.problems.length < runtime.problems.length
+                const auditNotWorse = candidateAudit.issues.length <= audit.issues.length
+                if (runtimeBetter && auditNotWorse && htmlChanged(html, candidate)) {
                   html = candidate
                   audit = candidateAudit
                   runtime = candidateRuntime
