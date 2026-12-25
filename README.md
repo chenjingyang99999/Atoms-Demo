@@ -92,53 +92,74 @@ pnpm dev
 
 不配置 Supabase 时默认使用本地 SQLite（`data/jotbuild.db`，零配置）；配置 `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` 后自动切换，代码零改动。
 
-### 大模型接入（两种模式并存，本地部署与线上部署行为一致）
+### 大模型接入（内置模型 + 自定义模型，本地部署与线上部署行为一致）
 
-**模式一：站点默认模型（站长承担费用，用户免配置直接试用）**
+**一、内置模型（站长提供 Key 与额度，用户免配置直接用）**
 
-在 `.env.local` 里填一行 `LLM_API_KEY` 即可，项目会自动识别厂商与可用模型：
+内置模型由仓库根目录的 [jotbuild.models.json](jotbuild.models.json) 声明（不含任何密钥，可放心提交）：
 
-1. 填了 `LLM_PROVIDER` / `LLM_BASE_URL` 时按其指定；
-2. 否则按 Key 特征匹配已知厂商（如 `sk-ant-` → Claude、`AIza` → Gemini、`sk-or-v1-` → OpenRouter、`gsk_` → Groq 等）；
-3. 无法直接判断时，用该 Key 并行探测各厂商的 `/models` 接口，哪家返回 200 就用哪家；
-4. 模型名不填时，从 `/models` 列表自动挑一个可用的对话模型；不支持的参数（如 `response_format` / `temperature` / `max_tokens` 命名差异）会自动降级重试一次。
+```json
+{
+  "providers": {
+    "deepseek": {
+      "label": "DeepSeek",
+      "apiKeyEnv": ["LLM_API_KEY", "DEEPSEEK_API_KEY"],
+      "baseURL": "https://api.deepseek.com/v1",
+      "autoDiscover": true,
+      "include": "^deepseek-",
+      "exclude": "(embed|rerank|whisper|tts|audio|image)"
+    }
+  },
+  "builtinModels": [
+    { "provider": "deepseek", "model": "deepseek-v4-pro", "label": "DeepSeek Pro", "badge": "Pro", "description": "旗舰推理模型…", "dailyLimit": 10 },
+    { "provider": "deepseek", "model": "deepseek-flash", "label": "DeepSeek Flash", "badge": "Flash", "description": "响应更快…", "dailyLimit": 30 }
+  ],
+  "sync": { "ttlSeconds": 600 }
+}
+```
 
-站点默认模型的 Key 只存于服务端环境变量，前端只看到「站点默认 · 厂商 / 模型」这一个选项；`DAILY_LIMIT` 只对使用站点默认模型的请求计数。
+- **密钥仍然只在环境变量**：`apiKeyEnv` 指定从哪些环境变量读 Key（默认已配好 `LLM_API_KEY` / `DEEPSEEK_API_KEY`）；想接第二个厂商，只需加一段 provider + 对应的 `XXX_API_KEY` 环境变量 + `builtinModels` 条目，不需要改代码；
+- **自动同步厂商模型更新**：`autoDiscover: true` 的厂商会按 `ttlSeconds`（默认 10 分钟）拉取 `/models` 接口，新上线的模型自动补进内置列表，已下线的自动发现模型自动消失；显式写在 `builtinModels` 里的模型始终保留；设置页有「⟳ 同步厂商最新模型」可手动立即刷新；
+- **按模型独立限额**：每个内置模型有独立的每日次数上限（`dailyLimit`，不填则用 `DAILY_LIMIT`），按「匿名身份 + 自然日 + 模型」分开计数；用户自配模型不占站长额度；
+- 若配置里没有任何可用 Key，会回退到旧的环境变量自动识别（`LLM_API_KEY` / `DEEPSEEK_API_KEY`，单模型）。
 
-**模式二：用户自配模型（BYOK，可添加 N 个并在对话框中随时切换）**
+**二、自定义模型（BYOK，按服务商凭证管理，一个 Key 可启用多个模型）**
 
-在对话页点「⚙ 模型设置」→ 填 API Key（可点「自动识别」让服务端探测厂商与可用模型列表）→ 保存后即可在输入框上方「模型」下拉框里切换。支持 DeepSeek、OpenAI、Anthropic Claude、Google Gemini、OpenRouter、Moonshot(Kimi)、通义千问、智谱 GLM、SiliconFlow、Groq、xAI、Ollama，以及任意 OpenAI 兼容接口（填 Base URL + 模型名即可）。
+在首页右上角或对话页输入框上方点「⚙ 模型设置」→「自定义模型」标签页：
 
-**Key 安全模型（BYOK）：**
+- 添加模型服务商：选厂商（或自动识别）、填 API Key（可选 Base URL / 名称），点「自动识别」获取该厂商可用模型列表，勾选要启用的模型（如 DeepSeek 的 Pro 和 Flash 可以同时勾选）；也支持手动填写模型名；
+- 每个服务商卡片可：逐个勾选启用/停用模型、删除模型、「⟳ 刷新模型」把厂商新增的模型合并进来（新模型默认未启用，由你勾选）、手动添加模型、删除整个服务商；
+- 支持「仅本次会话」（存 sessionStorage，关闭标签页即清除 Key）；
+- 保存后即可在模型选择器（首页输入框旁 / 对话页输入框上方）分组切换：**内置模型** 与 **我的模型**。
 
-- 用户填的 API Key **只保存在用户自己的浏览器**（localStorage；勾选「仅本次会话」则放 sessionStorage，关闭标签页即清除），不写入 Supabase / SQLite，不写日志，任何接口响应都不回显 Key（界面只展示打码后的 `sk-••••••abcd`）；
-- 只有使用该模型生成 / 改稿 / 自动修复时，才随 HTTPS 请求体临时传给服务端，服务端只在本次请求内存里使用，请求结束即释放、不做跨请求缓存；
+**三、Key 安全模型（BYOK）**
+
+- 用户填的 API Key **只保存在用户自己的浏览器**（localStorage / sessionStorage），不写入 Supabase / SQLite，不写日志，任何接口响应都不回显 Key（界面只展示打码后的 `sk-••••••abcd`）；
+- 只有使用该模型生成 / 改稿 / 自动修复时，才随 HTTPS 请求体临时传给服务端，服务端只在本次请求内存里使用，请求结束即释放、不做跨请求缓存；选择内置模型时只传模型 id，不传任何 Key；
 - 生成产物运行在无 `allow-same-origin` 权限的 sandbox iframe 中，读不到父页面的 localStorage；
 - 自定义 Base URL 只允许 `https://` 公网地址（本地 Ollama 例外允许 `http://localhost`），避免服务端被用于请求内网地址；
-- 因此无论本地部署还是线上部署，用户 Key 都不落服务端存储，两种部署行为完全一致；站长只需要给「站点默认模型」配好 `LLM_API_KEY` 即可。
+- 因此无论本地部署还是线上部署，用户 Key 都不落服务端存储，两种部署行为完全一致。
 
-内置厂商识别与自动选模型逻辑见 [lib/providers.ts](lib/providers.ts) 与 [lib/llm-provider.ts](lib/llm-provider.ts)，浏览器本地模型存储见 [lib/model-config.ts](lib/model-config.ts)。
+相关实现：[lib/builtin-models.ts](lib/builtin-models.ts)（内置模型与自动同步）、[lib/providers.ts](lib/providers.ts)（厂商注册表）、[lib/llm-provider.ts](lib/llm-provider.ts)（探测与调用）、[lib/model-config.ts](lib/model-config.ts)（浏览器本地自定义模型存储，自动迁移旧版数据）、[lib/use-models.ts](lib/use-models.ts)（前端模型管理 Hook）。
 
 ### 环境变量
 
 | 变量 | 说明 |
 | --- | --- |
-| `LLM_API_KEY` | 可选但推荐：站点默认模型的 Key，只填这一个即可自动识别厂商与模型；仅在服务端使用，不会进入前端 bundle。不填则只能由用户自配模型 |
-| `LLM_PROVIDER` | 可选，强制指定厂商；自建/中转接口填 `compatible` 并配合 `LLM_BASE_URL` |
-| `LLM_BASE_URL` | 可选，自定义 OpenAI 兼容接口地址 |
-| `LLM_MODEL` | 可选，指定模型名；不填则自动选择 |
-| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` | 旧变量名，仍兼容，等价于上面三项 |
+| `LLM_API_KEY` | 内置模型厂商（默认 DeepSeek）的 Key，仅在服务端使用，不会进入前端 bundle；不填则没有内置模型，只能由用户自配模型 |
+| `DEEPSEEK_API_KEY` | 旧变量名，作为 DeepSeek 内置模型的兜底 Key，仍兼容 |
+| `LLM_PROVIDER` / `LLM_BASE_URL` / `LLM_MODEL` | 仅在 `jotbuild.models.json` 未配置任何内置模型时作为兜底自动识别使用 |
 | `MAX_TOKENS` | 单次生成上限，默认 8192 |
-| `DAILY_LIMIT` | 匿名用户每日使用「站点默认模型」的生成次数上限，默认 30（用户自配 Key 不占额度） |
+| `DAILY_LIMIT` | 内置模型的默认每日次数上限（可被 `dailyLimit` 覆盖），默认 30；用户自配 Key 不占额度 |
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | 可选，配置后使用 Supabase 持久化 |
 
-## API
+### API
 
 | 路由 | 说明 |
 | --- | --- |
-| `POST /api/generate` | NDJSON 流式生成 / 改稿（Agent 步骤事件 + 最终产物）；可带 `llm` 字段使用用户自配模型 |
-| `POST /api/fix` | 运行时错误自动修复（服务端沙箱复验后采纳）；可带 `llm` 字段 |
-| `GET /api/models` | 查询站点默认模型是否可用（只返回厂商与模型名，不含 Key） |
+| `POST /api/generate` | NDJSON 流式生成 / 改稿；`model` 为 `{ type:"builtin", id }` 或 `{ type:"custom", provider, baseURL, model, apiKey }` |
+| `POST /api/fix` | 运行时错误自动修复（服务端沙箱复验后采纳）；同样支持 `model` |
+| `GET /api/models` | 返回内置模型列表（展示名、标签、说明、每日限额、来源，不含 Key）；`?refresh=1` 立即同步厂商最新模型 |
 | `POST /api/llm/probe` | 「自动识别」：用用户本次填写的 Key 探测厂商与可用模型（不落库、不写日志、不回显 Key） |
 | `GET/POST /api/projects` | 项目列表 / 新建 |
 | `GET/PATCH/DELETE /api/projects/[id]` | 项目详情（含消息与版本）/ 回滚 / 删除 |
@@ -150,16 +171,16 @@ pnpm dev
 pnpm build && pnpm start
 ```
 
-线上运行在 EdgeOne Pages（Node 22 运行时，`/api/generate` 显式声明 `runtime = "nodejs"`），推荐配置站点默认模型的 `LLM_API_KEY`（旧的 `DEEPSEEK_API_KEY` 同样生效）以及 `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`；即使不配 `LLM_API_KEY`，访客也能通过「模型设置」用自己的 Key 生成。`jsdom` 随函数一起打包，用于服务端沙箱运行验收。
+线上运行在 EdgeOne Pages（Node 22 运行时，`/api/generate` 显式声明 `runtime = "nodejs"`），配置内置模型 Key（`LLM_API_KEY` / `DEEPSEEK_API_KEY`）以及 `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`；不配 Key 时访客也能通过「模型设置」用自己的 Key 生成。`jsdom` 随函数一起打包，用于服务端沙箱运行验收。
 
 Supabase 首次使用需在 SQL Editor 执行 [supabase/schema.sql](supabase/schema.sql) 建表。
 
 ## 安全与成本设计
 
-- **站点默认模型的 Key 只在服务端**：存于服务端环境变量，通过 Route Handler 调用，已验证构建产物中不含 Key，前端只看到模型名称。
+- **内置模型的 Key 只在服务端**：存于服务端环境变量，通过 Route Handler 调用，已验证构建产物中不含 Key，前端只看到模型名称、标签与限额。
 - **用户自配模型的 Key 只在用户浏览器**：不上传数据库、不写日志、不回显；仅在请求期间经 HTTPS 临时传递给服务端内存使用；详见上文「Key 安全模型（BYOK）」。
 - **预览隔离**：产物在 `sandbox` iframe 中渲染，与主应用隔离。
-- **成本闸门**：仅对站点默认模型按匿名身份 + 自然日生成上限计数，防止公开链接被刷爆；用户自配 Key 不占站长额度。
+- **成本闸门**：仅对内置模型按「匿名身份 + 自然日 + 模型」分别计数（如 Flash 30 次/天、Pro 10 次/天），用户自配 Key 不占站长额度。
 - **诚实报错**：未配置任何可用模型时返回明确的 503 并提示去「模型设置」配置，而不是渲染假页面冒充生成结果。
 
 ## 已知限制

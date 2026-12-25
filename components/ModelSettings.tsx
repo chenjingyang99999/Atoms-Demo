@@ -3,76 +3,102 @@
 import { useEffect, useRef, useState } from "react"
 import { PROVIDERS, findProvider, providerLabel } from "@/lib/providers"
 import {
-  DEFAULT_MODEL_ID,
-  clearModels,
-  defaultModelLabel,
-  loadModels,
+  clearProviders,
   maskKey,
-  removeModel,
-  upsertModel,
-  type UserModelConfig,
+  mergeProviderModels,
+  removeProvider,
+  saveProvider,
+  setEntryEnabled,
+  updateProvider,
+  userKey,
+  type UserProviderConfig,
 } from "@/lib/model-config"
-
-interface ServerDefaultInfo {
-  available: boolean
-  provider?: string
-  providerLabel?: string
-  model?: string
-}
+import type { ModelsManager } from "@/lib/use-models"
 
 interface Props {
   open: boolean
   onClose: () => void
-  models: UserModelConfig[]
-  selectedId: string
-  serverDefault: ServerDefaultInfo | null
-  /** 配置变化后通知父组件刷新列表与当前选择 */
-  onChanged: (models: UserModelConfig[], selectedId: string) => void
+  manager: ModelsManager
 }
 
-type ProbeResponse =
-  | { ok: true; provider: string; providerLabel: string; baseURL: string; models: string[]; suggested: string }
-  | { ok: false; message: string }
+type ProbeOk = { ok: true; provider: string; providerLabel: string; baseURL: string; models: string[]; suggested: string }
+type ProbeResponse = ProbeOk | { ok: false; message: string }
 
-export default function ModelSettings({ open, onClose, models, selectedId, serverDefault, onChanged }: Props) {
-  const [provider, setProvider] = useState("auto")
-  const [apiKey, setApiKey] = useState("")
-  const [baseURL, setBaseURL] = useState("")
-  const [model, setModel] = useState("")
-  const [label, setLabel] = useState("")
-  const [persist, setPersist] = useState(true)
-  const [showKey, setShowKey] = useState(false)
-  const [probing, setProbing] = useState(false)
-  const [probeModels, setProbeModels] = useState<string[]>([])
+function badgeClass(badge?: string): string {
+  if (!badge) return ""
+  const b = badge.toLowerCase()
+  if (b.includes("pro") || b.includes("max")) return "bg-violet-500/15 text-violet-300"
+  if (b.includes("flash") || b.includes("lite") || b.includes("mini")) return "bg-emerald-500/15 text-emerald-300"
+  return "bg-zinc-700/60 text-zinc-300"
+}
+
+function parseManualModels(text: string): string[] {
+  return [...new Set(text.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean))]
+}
+
+export default function ModelSettings({ open, onClose, manager }: Props) {
+  const [tab, setTab] = useState<"builtin" | "custom">("builtin")
   const [msg, setMsg] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null)
   const [confirmClear, setConfirmClear] = useState(false)
+
+  // —— 添加自定义服务商表单 ——
+  const [showAdd, setShowAdd] = useState(false)
+  const [fProvider, setFProvider] = useState("auto")
+  const [fKey, setFKey] = useState("")
+  const [fBase, setFBase] = useState("")
+  const [fName, setFName] = useState("")
+  const [fPersist, setFPersist] = useState(true)
+  const [fShowKey, setFShowKey] = useState(false)
+  const [fManual, setFManual] = useState("")
+  const [probed, setProbed] = useState<ProbeOk | null>(null)
+  const [checked, setChecked] = useState<string[]>([])
+  const [probing, setProbing] = useState(false)
   const probingRef = useRef(false)
 
-  // 每次打开弹窗时重置表单状态与提示
+  // —— 已有服务商卡片的操作状态 ——
+  const [refreshingId, setRefreshingId] = useState<string | null>(null)
+  const [addModelFor, setAddModelFor] = useState<string | null>(null)
+  const [addModelText, setAddModelText] = useState("")
+  const wasOpen = useRef(false)
+
   useEffect(() => {
-    if (!open) return
-    setMsg(null)
-    setConfirmClear(false)
+    if (open && !wasOpen.current) {
+      setMsg(null)
+      setConfirmClear(false)
+      setShowAdd(false)
+      setTab(manager.builtins.length > 0 ? "builtin" : "custom")
+    }
+    wasOpen.current = open
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   useEffect(() => {
     if (!msg) return
-    const t = setTimeout(() => setMsg(null), 5000)
+    const t = setTimeout(() => setMsg(null), 6000)
     return () => clearTimeout(t)
   }, [msg])
 
   if (!open) return null
 
-  const activePreset = findProvider(provider)
+  const activePreset = findProvider(fProvider)
+  const userModelCount = manager.providers.reduce((n, p) => n + p.models.length, 0)
 
-  function chooseModel(id: string) {
-    onChanged(loadModels(), id)
+  function resetForm() {
+    setFProvider("auto")
+    setFKey("")
+    setFBase("")
+    setFName("")
+    setFPersist(true)
+    setFShowKey(false)
+    setFManual("")
+    setProbed(null)
+    setChecked([])
   }
 
-  async function runProbe() {
+  async function probeNewProvider() {
     if (probingRef.current) return
-    if (!apiKey.trim()) {
-      setMsg({ kind: "err", text: "请先填写 API Key 再进行识别" })
+    if (!fKey.trim()) {
+      setMsg({ kind: "err", text: "请先填写 API Key 再点「自动识别」" })
       return
     }
     probingRef.current = true
@@ -83,25 +109,26 @@ export default function ModelSettings({ open, onClose, models, selectedId, serve
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          apiKey: apiKey.trim(),
-          provider: provider === "auto" ? undefined : provider,
-          baseURL: baseURL.trim() || undefined,
+          apiKey: fKey.trim(),
+          provider: fProvider === "auto" ? undefined : fProvider,
+          baseURL: fBase.trim() || undefined,
         }),
       })
       const data = (await res.json().catch(() => ({}))) as ProbeResponse
       if (!res.ok || !data.ok) {
-        setProbeModels([])
+        setProbed(null)
+        setChecked([])
         setMsg({ kind: "err", text: ("message" in data && data.message) || "识别失败，请检查 Key 或手动选择厂商" })
         return
       }
-      setProvider(data.provider)
-      if (data.provider === "compatible") setBaseURL(data.baseURL)
-      setProbeModels(data.models)
-      if (data.suggested) setModel(data.suggested)
-      if (!label.trim() && data.suggested) setLabel(defaultModelLabel(data.provider, data.suggested))
+      setProbed(data)
+      if (data.provider === "compatible") setFBase(data.baseURL)
+      setFProvider(data.provider)
+      if (!fName.trim()) setFName(data.providerLabel)
+      setChecked(data.suggested ? [data.suggested] : data.models.length ? [data.models[0]] : [])
       setMsg({
         kind: "ok",
-        text: `已识别：${data.providerLabel}${data.suggested ? ` · 推荐模型 ${data.suggested}` : ""}${data.models.length > 1 ? `（共 ${data.models.length} 个可用模型，可在模型名下拉里改选）` : ""}`,
+        text: `已识别：${data.providerLabel}，共 ${data.models.length} 个可用模型${data.models.length > 1 ? "，请在下方勾选要启用的模型" : ""}`,
       })
     } catch (e) {
       setMsg({ kind: "err", text: `识别请求失败：${e instanceof Error ? e.message : "请稍后重试"}` })
@@ -111,72 +138,171 @@ export default function ModelSettings({ open, onClose, models, selectedId, serve
     }
   }
 
-  function saveModel() {
-    if (!apiKey.trim()) {
+  function toggleChecked(model: string) {
+    setChecked((prev) => (prev.includes(model) ? prev.filter((m) => m !== model) : [...prev, model]))
+  }
+
+  function saveNewProvider() {
+    const key = fKey.trim()
+    if (!key) {
       setMsg({ kind: "err", text: "请填写 API Key" })
       return
     }
-    if (!model.trim()) {
-      setMsg({ kind: "err", text: "请填写模型名（可点击「自动识别」自动获取）" })
+    const names = [...new Set([...checked, ...parseManualModels(fManual)])]
+    if (!names.length) {
+      setMsg({ kind: "err", text: "请先点「自动识别」并勾选模型，或在「手动添加模型名」里填写模型名" })
       return
     }
-    const cfg = upsertModel(
+    const provider = fProvider
+    const baseURL = fBase.trim() || undefined
+    if (provider === "auto") {
+      setMsg({ kind: "err", text: "请先点「自动识别」确认厂商，或手动选择具体厂商 / 填写 Base URL" })
+      return
+    }
+    if (provider === "compatible" && !baseURL) {
+      setMsg({ kind: "err", text: "自定义 OpenAI 兼容接口需要填写 Base URL" })
+      return
+    }
+    const cfg = saveProvider(
       {
-        label: label.trim() || defaultModelLabel(provider, model.trim()),
+        name: fName.trim() || undefined,
         provider,
-        baseURL: baseURL.trim() || undefined,
-        model: model.trim(),
-        apiKey: apiKey.trim(),
+        baseURL,
+        apiKey: key,
+        models: names.map((m) => ({ model: m, enabled: true })),
       },
-      persist,
+      fPersist,
     )
-    onChanged(loadModels(), cfg.id)
-    // 清空 Key 输入框，避免明文停留在界面上
-    setApiKey("")
-    setShowKey(false)
-    setModel("")
-    setLabel("")
-    setProbeModels([])
+    manager.reloadProviders()
+    manager.select(userKey(cfg.id, cfg.models[0].id))
+    resetForm()
+    setShowAdd(false)
     setMsg({
       kind: "ok",
-      text: `已保存并使用「${cfg.label}」。${persist ? "Key 已保存在本浏览器。" : "Key 仅在本次会话有效，关闭标签页即清除。"}`,
+      text: `已保存「${cfg.name}」（${cfg.models.length} 个模型），已切换到 ${cfg.models[0].model}。${fPersist ? "Key 已保存在本浏览器。" : "Key 仅本次会话有效，关闭标签页即清除。"}`,
     })
   }
 
-  function deleteModel(m: UserModelConfig) {
-    removeModel(m.id)
-    const next = loadModels()
-    const nextSelected = selectedId === m.id ? DEFAULT_MODEL_ID : selectedId
-    onChanged(next, nextSelected)
-    setMsg({ kind: "info", text: `已删除「${m.label}」` })
+  function toggleEntry(providerId: string, entryId: string, enabled: boolean) {
+    setEntryEnabled(providerId, entryId, enabled)
+    manager.reloadProviders()
   }
 
-  function doClear() {
+  function deleteEntry(providerId: string, entryId: string) {
+    const p = manager.providers.find((x) => x.id === providerId)
+    if (!p) return
+    const models = p.models.filter((m) => m.id !== entryId)
+    if (!models.length) {
+      removeProvider(providerId)
+      manager.reloadProviders()
+      setMsg({ kind: "info", text: "已删除该服务商的最后一个模型，凭证配置一并移除" })
+      return
+    }
+    updateProvider(providerId, { models })
+    manager.reloadProviders()
+  }
+
+  function addManualEntry(providerId: string) {
+    const text = addModelText.trim()
+    if (!text) return
+    const { cfg, added } = mergeProviderModels(providerId, parseManualModels(text))
+    if (!added.length) {
+      setMsg({ kind: "info", text: "该模型已在列表中" })
+      setAddModelText("")
+      setAddModelFor(null)
+      return
+    }
+    if (cfg) {
+      // 手动添加的模型直接启用
+      updateProvider(providerId, {
+        models: cfg.models.map((m) => (added.includes(m.model) ? { ...m, enabled: true } : m)),
+      })
+    }
+    manager.reloadProviders()
+    setAddModelText("")
+    setAddModelFor(null)
+    setMsg({ kind: "ok", text: `已添加并启用模型：${added.join("、")}` })
+  }
+
+  async function refreshProviderModels(p: UserProviderConfig) {
+    if (refreshingId) return
+    setRefreshingId(p.id)
+    try {
+      const res = await fetch("/api/llm/probe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          apiKey: p.apiKey,
+          provider: p.provider === "auto" ? undefined : p.provider,
+          baseURL: p.baseURL || undefined,
+        }),
+      })
+      const data = (await res.json().catch(() => ({}))) as ProbeResponse
+      if (!res.ok || !data.ok) {
+        setMsg({ kind: "err", text: `刷新失败：${("message" in data && data.message) || "请检查 Key 是否有效"}` })
+        return
+      }
+      const { added } = mergeProviderModels(p.id, data.models || [])
+      manager.reloadProviders()
+      setMsg({
+        kind: "ok",
+        text: added.length
+          ? `已同步「${p.name}」：发现 ${added.length} 个新模型（默认未启用，请在卡片里勾选启用）`
+          : `已同步「${p.name}」：没有发现新模型`,
+      })
+    } catch (e) {
+      setMsg({ kind: "err", text: `刷新失败：${e instanceof Error ? e.message : "请稍后重试"}` })
+    } finally {
+      setRefreshingId(null)
+    }
+  }
+
+  function deleteProvider(p: UserProviderConfig) {
+    removeProvider(p.id)
+    manager.reloadProviders()
+    setMsg({ kind: "info", text: `已删除「${p.name}」及其本地保存的 Key` })
+  }
+
+  function doClearAll() {
     if (!confirmClear) {
       setConfirmClear(true)
       return
     }
-    clearModels()
-    onChanged([], DEFAULT_MODEL_ID)
+    clearProviders()
+    manager.reloadProviders()
     setConfirmClear(false)
     setMsg({ kind: "info", text: "已清除本浏览器保存的全部自定义模型与 Key" })
+  }
+
+  async function syncBuiltins() {
+    if (manager.refreshing) return
+    const r = await manager.refreshBuiltins(true)
+    if (r.ok) {
+      setMsg({ kind: "ok", text: `已同步厂商最新模型，当前共 ${r.count ?? 0} 个内置模型` })
+    } else {
+      setMsg({ kind: "err", text: r.message || "同步失败，请稍后重试" })
+    }
   }
 
   const inputCls =
     "w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-200 outline-none transition placeholder:text-zinc-600 focus:border-indigo-500 disabled:opacity-50"
   const labelCls = "mb-1 block text-[11px] font-medium text-zinc-400"
+  const tabCls = (active: boolean) =>
+    `border-b-2 px-3 py-2 text-xs transition ${
+      active ? "border-indigo-500 text-indigo-300" : "border-transparent text-zinc-500 hover:text-zinc-300"
+    }`
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
       <div
-        className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl"
+        className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 头部 */}
         <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3">
           <div>
             <div className="text-sm font-semibold text-zinc-100">模型设置</div>
-            <div className="text-[11px] text-zinc-500">自定义你的大模型，在对话框下方随时切换</div>
+            <div className="text-[11px] text-zinc-500">内置模型免配置直接用；也可以添加自己的大模型，在对话框上方随时切换</div>
           </div>
           <button
             onClick={onClose}
@@ -187,14 +313,24 @@ export default function ModelSettings({ open, onClose, models, selectedId, serve
           </button>
         </div>
 
+        {/* 标签页 */}
+        <div className="flex gap-1 border-b border-zinc-800 px-4">
+          <button type="button" onClick={() => setTab("builtin")} className={tabCls(tab === "builtin")}>
+            内置模型（{manager.builtins.length}）
+          </button>
+          <button type="button" onClick={() => setTab("custom")} className={tabCls(tab === "custom")}>
+            自定义模型（{userModelCount}）
+          </button>
+        </div>
+
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {/* 安全说明 */}
           <div className="rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2.5 text-[11px] leading-relaxed text-zinc-400">
             <span className="font-medium text-zinc-300">Key 安全说明：</span>
-            API Key 只保存在你当前浏览器（localStorage / sessionStorage），
-            <span className="text-zinc-300">不会写入 Jotbuild 数据库、不写日志、不回显</span>
-            ；仅在你使用该模型生成 / 改稿时，随 HTTPS 请求临时传给服务端调用模型，请求结束即释放。
-            生成产物运行在隔离沙箱中，读不到这里的 Key。公共电脑建议勾选「仅本次会话」或使用后删除。
+            内置模型由站点提供，Key 只存在服务端、不会下发；
+            你自己填的 API Key 只保存在当前浏览器（localStorage / sessionStorage），
+            <span className="text-zinc-300">不写入 Jotbuild 数据库、不写日志、不回显</span>
+            ，仅在你使用该模型时随 HTTPS 请求临时传给服务端调用模型。公共电脑建议取消「记住在此浏览器」或使用后删除。
           </div>
 
           {msg && (
@@ -211,246 +347,394 @@ export default function ModelSettings({ open, onClose, models, selectedId, serve
             </div>
           )}
 
-          {/* 站点默认模型 */}
-          <section>
-            <div className="mb-2 text-xs font-semibold text-zinc-400">站点提供的默认模型</div>
-            {serverDefault?.available ? (
-              <div
-                className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 ${
-                  selectedId === DEFAULT_MODEL_ID ? "border-indigo-500/70 bg-indigo-950/20" : "border-zinc-800 bg-zinc-900/40"
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm text-zinc-200">
-                    站点默认 · {serverDefault.providerLabel} / {serverDefault.model}
-                  </div>
-                  <div className="text-[11px] text-zinc-500">由站长提供，直接可用，无需配置 Key</div>
+          {/* ============ 内置模型 ============ */}
+          {tab === "builtin" && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
+                <span>
+                  由站点提供与计费，所有访客可直接使用
+                  {manager.syncedAt ? ` · 最近同步 ${new Date(manager.syncedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` : ""}
+                </span>
+                <button
+                  type="button"
+                  onClick={syncBuiltins}
+                  disabled={manager.refreshing}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 transition hover:border-indigo-500 hover:text-indigo-300 disabled:cursor-not-allowed disabled:opacity-50"
+                  title="重新拉取厂商最新模型列表"
+                >
+                  {manager.refreshing && (
+                    <span className="h-3 w-3 animate-spin rounded-full border-2 border-indigo-400/30 border-t-indigo-400" />
+                  )}
+                  {manager.refreshing ? "同步中…" : "⟳ 同步厂商最新模型"}
+                </button>
+              </div>
+
+              {manager.builtins.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-zinc-800 px-3 py-4 text-xs leading-relaxed text-zinc-500">
+                  站点暂未配置内置模型。
+                  <br />
+                  站长可在 <span className="font-mono text-zinc-400">jotbuild.models.json</span> 中声明内置模型并在 .env 配置对应厂商 Key；
+                  访客也可以切到「自定义模型」添加自己的 API Key 使用。
                 </div>
-                {selectedId === DEFAULT_MODEL_ID ? (
-                  <span className="rounded bg-indigo-500/20 px-2 py-0.5 text-[11px] text-indigo-300">使用中</span>
-                ) : (
+              ) : (
+                <div className="space-y-2">
+                  {manager.builtins.map((b) => (
+                    <div key={b.id} className="rounded-lg border border-zinc-800 bg-zinc-900/40 px-3 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm text-zinc-200">{b.label}</span>
+                        {b.badge && (
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] ${badgeClass(b.badge)}`}>{b.badge}</span>
+                        )}
+                        {b.source === "auto" && (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">自动同步</span>
+                        )}
+                        <span className="ml-auto text-[11px] text-zinc-500">每日 {b.dailyLimit} 次</span>
+                      </div>
+                      {b.description && <div className="mt-1 text-[11px] text-zinc-500">{b.description}</div>}
+                      <div className="mt-1 text-[10px] text-zinc-600">
+                        {b.providerLabel} / {b.model}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ============ 自定义模型 ============ */}
+          {tab === "custom" && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-zinc-400">
+                  我的服务商（{manager.providers.length}）· 一个 Key 可以启用多个模型
+                </span>
+                {manager.providers.length > 0 && (
                   <button
-                    onClick={() => chooseModel(DEFAULT_MODEL_ID)}
-                    className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 transition hover:border-indigo-500 hover:text-indigo-300"
+                    type="button"
+                    onClick={doClearAll}
+                    onMouseLeave={() => setConfirmClear(false)}
+                    className="text-[11px] text-zinc-500 transition hover:text-red-400"
                   >
-                    使用
+                    {confirmClear ? "再点一次确认清除全部" : "清除全部"}
                   </button>
                 )}
               </div>
-            ) : (
-              <div className="rounded-lg border border-dashed border-zinc-800 px-3 py-2.5 text-xs text-zinc-500">
-                站点未配置默认模型 —— 请添加你自己的模型继续使用。
-              </div>
-            )}
-          </section>
 
-          {/* 我的模型 */}
-          <section>
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-semibold text-zinc-400">
-                我的模型（{models.length}）
-              </span>
-              {models.length > 0 && (
-                <button
-                  onClick={doClear}
-                  onMouseLeave={() => setConfirmClear(false)}
-                  className="text-[11px] text-zinc-500 transition hover:text-red-400"
-                >
-                  {confirmClear ? "再点一次确认清除全部" : "清除全部"}
-                </button>
-              )}
-            </div>
-            {models.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-zinc-800 px-3 py-3 text-xs text-zinc-600">
-                还没有自定义模型。在下方添加你的第一个模型（支持 DeepSeek / OpenAI / Claude / Gemini / 通义 / Kimi / 自定义中转等）。
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {models.map((m) => {
-                  const active = selectedId === m.id
-                  return (
-                    <div
-                      key={m.id}
-                      className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 ${
-                        active ? "border-indigo-500/70 bg-indigo-950/20" : "border-zinc-800 bg-zinc-900/40"
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-sm text-zinc-200">{m.label}</span>
-                          {!m.persisted && (
-                            <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-400">
-                              仅本次会话
-                            </span>
+              {manager.providers.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-zinc-800 px-3 py-3 text-xs text-zinc-600">
+                  还没有自定义模型。点下方「＋ 添加模型服务商」填一个 Key，自动识别后可勾选多个模型（如 Pro 和 Flash 一起启用）。
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {manager.providers.map((p) => (
+                    <div key={p.id} className="rounded-lg border border-zinc-800 bg-zinc-900/40 px-3 py-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-sm text-zinc-200">{p.name || providerLabel(p.provider)}</span>
+                            {!p.persisted && (
+                              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-400">
+                                仅本次会话
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate text-[11px] text-zinc-500">
+                            {providerLabel(p.provider)}
+                            {p.baseURL ? ` · ${p.baseURL}` : ""} · Key {maskKey(p.apiKey)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => refreshProviderModels(p)}
+                          disabled={refreshingId === p.id}
+                          className="inline-flex items-center gap-1 rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-indigo-500 hover:text-indigo-300 disabled:cursor-not-allowed disabled:opacity-50"
+                          title="重新拉取该厂商最新模型列表"
+                        >
+                          {refreshingId === p.id && (
+                            <span className="h-2.5 w-2.5 animate-spin rounded-full border border-indigo-400/40 border-t-indigo-400" />
                           )}
-                        </div>
-                        <div className="truncate text-[11px] text-zinc-500">
-                          {providerLabel(m.provider)} · {m.model} · Key {maskKey(m.apiKey)}
-                        </div>
+                          {refreshingId === p.id ? "同步中…" : "⟳ 刷新模型"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteProvider(p)}
+                          className="rounded px-2 py-1 text-[11px] text-zinc-500 transition hover:bg-red-950/40 hover:text-red-400"
+                        >
+                          删除
+                        </button>
                       </div>
-                      {active ? (
-                        <span className="rounded bg-indigo-500/20 px-2 py-0.5 text-[11px] text-indigo-300">使用中</span>
+
+                      {/* 模型列表：逐个启停 */}
+                      <div className="mt-2 space-y-1">
+                        {p.models.map((m) => (
+                          <div key={m.id} className="flex items-center gap-2 rounded bg-zinc-950/50 px-2 py-1">
+                            <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-xs">
+                              <input
+                                type="checkbox"
+                                checked={m.enabled}
+                                onChange={(e) => toggleEntry(p.id, m.id, e.target.checked)}
+                                className="accent-indigo-500"
+                              />
+                              <span className={`truncate font-mono ${m.enabled ? "text-zinc-200" : "text-zinc-600"}`}>
+                                {m.model}
+                              </span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => deleteEntry(p.id, m.id)}
+                              className="rounded px-1.5 py-0.5 text-[11px] text-zinc-600 transition hover:bg-red-950/40 hover:text-red-400"
+                              title="删除该模型"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* 手动给该服务商加模型 */}
+                      {addModelFor === p.id ? (
+                        <div className="mt-2 flex gap-2">
+                          <input
+                            value={addModelText}
+                            onChange={(e) => setAddModelText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault()
+                                addManualEntry(p.id)
+                              }
+                            }}
+                            placeholder="模型名，如 deepseek-chat（多个用逗号分隔）"
+                            className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs font-mono text-zinc-200 outline-none focus:border-indigo-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => addManualEntry(p.id)}
+                            disabled={!addModelText.trim()}
+                            className="rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-indigo-500 hover:text-indigo-300 disabled:opacity-40"
+                          >
+                            添加
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddModelFor(null)
+                              setAddModelText("")
+                            }}
+                            className="rounded px-2 py-1 text-[11px] text-zinc-500 hover:text-zinc-300"
+                          >
+                            取消
+                          </button>
+                        </div>
                       ) : (
                         <button
-                          onClick={() => chooseModel(m.id)}
-                          className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 transition hover:border-indigo-500 hover:text-indigo-300"
+                          type="button"
+                          onClick={() => {
+                            setAddModelFor(p.id)
+                            setAddModelText("")
+                          }}
+                          className="mt-1.5 text-[11px] text-indigo-400 transition hover:text-indigo-300"
                         >
-                          使用
+                          ＋ 手动添加模型
                         </button>
                       )}
-                      <button
-                        onClick={() => deleteModel(m)}
-                        className="rounded px-2 py-1 text-xs text-zinc-500 transition hover:bg-red-950/40 hover:text-red-400"
-                        title="删除该模型及其本地 Key"
-                      >
-                        删除
-                      </button>
                     </div>
-                  )
-                })}
-              </div>
-            )}
-          </section>
-
-          {/* 添加模型 */}
-          <section className="rounded-lg border border-zinc-800 bg-zinc-900/30 p-4">
-            <div className="mb-3 text-xs font-semibold text-zinc-400">添加模型</div>
-            <div className="space-y-3">
-              <div>
-                <label className={labelCls} htmlFor="ms-provider">
-                  厂商
-                </label>
-                <select
-                  id="ms-provider"
-                  value={provider}
-                  onChange={(e) => {
-                    setProvider(e.target.value)
-                    setProbeModels([])
-                    setMsg(null)
-                  }}
-                  className={inputCls}
-                >
-                  <option value="auto">自动识别（推荐，粘贴 Key 后点「自动识别」）</option>
-                  {PROVIDERS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
                   ))}
-                </select>
-              </div>
-
-              <div>
-                <label className={labelCls} htmlFor="ms-key">
-                  API Key
-                </label>
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
-                    <input
-                      id="ms-key"
-                      type={showKey ? "text" : "password"}
-                      value={apiKey}
-                      onChange={(e) => setApiKey(e.target.value)}
-                      placeholder={activePreset?.keyPlaceholder || "粘贴你的 API Key"}
-                      autoComplete="off"
-                      spellCheck={false}
-                      className={`${inputCls} pr-14 font-mono`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowKey((v) => !v)}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-300"
-                    >
-                      {showKey ? "隐藏" : "显示"}
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={runProbe}
-                    disabled={probing || !apiKey.trim()}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-300 transition hover:border-indigo-500 hover:text-indigo-300 disabled:cursor-not-allowed disabled:opacity-40"
-                    title="用当前 Key 自动识别厂商与可用模型"
-                  >
-                    {probing && (
-                      <span className="h-3 w-3 animate-spin rounded-full border-2 border-indigo-400/30 border-t-indigo-400" />
-                    )}
-                    {probing ? "识别中…" : "自动识别"}
-                  </button>
                 </div>
-              </div>
+              )}
 
-              <div>
-                <label className={labelCls} htmlFor="ms-base">
-                  Base URL（可选，仅自定义 / 中转 / 本地模型时填写）
-                </label>
-                <input
-                  id="ms-base"
-                  value={baseURL}
-                  onChange={(e) => setBaseURL(e.target.value)}
-                  placeholder={activePreset?.baseURL || "https://your-api.example.com/v1（本地 Ollama 支持 http://localhost）"}
-                  autoComplete="off"
-                  spellCheck={false}
-                  className={`${inputCls} font-mono`}
-                />
-              </div>
-
-              <div>
-                <label className={labelCls} htmlFor="ms-model">
-                  模型名
-                </label>
-                <input
-                  id="ms-model"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  list="ms-model-options"
-                  placeholder={probeModels.length ? "从下拉中选择，或直接输入" : "如 deepseek-chat / gpt-4o-mini / qwen-plus"}
-                  autoComplete="off"
-                  spellCheck={false}
-                  className={`${inputCls} font-mono`}
-                />
-                <datalist id="ms-model-options">
-                  {probeModels.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
-              </div>
-
-              <div>
-                <label className={labelCls} htmlFor="ms-label">
-                  显示名称（可选）
-                </label>
-                <input
-                  id="ms-label"
-                  value={label}
-                  onChange={(e) => setLabel(e.target.value)}
-                  placeholder={model.trim() ? defaultModelLabel(provider, model.trim()) : "对话框下拉里显示的名字"}
-                  className={inputCls}
-                />
-              </div>
-
-              <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-400">
-                <input
-                  type="checkbox"
-                  checked={persist}
-                  onChange={(e) => setPersist(e.target.checked)}
-                  className="mt-0.5 accent-indigo-500"
-                />
-                <span>
-                  记住在此浏览器（取消勾选 = 仅本次会话有效，关闭标签页即清除 Key；公共电脑建议取消）
-                </span>
-              </label>
-
-              <div className="flex items-center justify-end gap-2 pt-1">
+              {!showAdd ? (
                 <button
                   type="button"
-                  onClick={saveModel}
-                  disabled={!apiKey.trim() || !model.trim()}
-                  className="rounded-lg bg-indigo-500 px-4 py-2 text-xs font-medium text-white transition hover:bg-indigo-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => {
+                    setShowAdd(true)
+                    setMsg(null)
+                  }}
+                  className="w-full rounded-lg border border-dashed border-zinc-700 px-3 py-2.5 text-xs text-zinc-300 transition hover:border-indigo-500 hover:text-indigo-300"
                 >
-                  保存并使用
+                  ＋ 添加模型服务商（填 Key 自动识别模型）
                 </button>
-              </div>
+              ) : (
+                <section className="rounded-lg border border-zinc-800 bg-zinc-900/30 p-4">
+                  <div className="mb-3 flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-400">添加模型服务商</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAdd(false)
+                        resetForm()
+                      }}
+                      className="text-[11px] text-zinc-500 hover:text-zinc-300"
+                    >
+                      收起
+                    </button>
+                  </div>
+                  <div className="space-y-3">
+                    <div>
+                      <label className={labelCls} htmlFor="ms-provider">
+                        厂商
+                      </label>
+                      <select
+                        id="ms-provider"
+                        value={fProvider}
+                        onChange={(e) => {
+                          setFProvider(e.target.value)
+                          setProbed(null)
+                          setChecked([])
+                          setMsg(null)
+                        }}
+                        className={inputCls}
+                      >
+                        <option value="auto">自动识别（推荐，粘贴 Key 后点「自动识别」）</option>
+                        {PROVIDERS.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className={labelCls} htmlFor="ms-key">
+                        API Key
+                      </label>
+                      <div className="flex gap-2">
+                        <div className="relative flex-1">
+                          <input
+                            id="ms-key"
+                            type={fShowKey ? "text" : "password"}
+                            value={fKey}
+                            onChange={(e) => setFKey(e.target.value)}
+                            placeholder={activePreset?.keyPlaceholder || "粘贴你的 API Key"}
+                            autoComplete="off"
+                            spellCheck={false}
+                            className={`${inputCls} pr-14 font-mono`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setFShowKey((v) => !v)}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 rounded px-1.5 py-0.5 text-[11px] text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-300"
+                          >
+                            {fShowKey ? "隐藏" : "显示"}
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={probeNewProvider}
+                          disabled={probing || !fKey.trim()}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-300 transition hover:border-indigo-500 hover:text-indigo-300 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {probing && (
+                            <span className="h-3 w-3 animate-spin rounded-full border-2 border-indigo-400/30 border-t-indigo-400" />
+                          )}
+                          {probing ? "识别中…" : "自动识别"}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className={labelCls} htmlFor="ms-base">
+                        Base URL（可选，仅自定义 / 中转 / 本地模型时填写）
+                      </label>
+                      <input
+                        id="ms-base"
+                        value={fBase}
+                        onChange={(e) => setFBase(e.target.value)}
+                        placeholder={activePreset?.baseURL || "https://your-api.example.com/v1（本地 Ollama 支持 http://localhost）"}
+                        autoComplete="off"
+                        spellCheck={false}
+                        className={`${inputCls} font-mono`}
+                      />
+                    </div>
+
+                    <div>
+                      <label className={labelCls} htmlFor="ms-name">
+                        显示名称（可选）
+                      </label>
+                      <input
+                        id="ms-name"
+                        value={fName}
+                        onChange={(e) => setFName(e.target.value)}
+                        placeholder="例如：我的 DeepSeek"
+                        className={inputCls}
+                      />
+                    </div>
+
+                    {/* 探测到的模型勾选列表 */}
+                    {probed && (
+                      <div>
+                        <div className={labelCls}>
+                          勾选要启用的模型（已识别 {probed.providerLabel}，共 {probed.models.length} 个）
+                        </div>
+                        {probed.models.length === 0 ? (
+                          <div className="rounded border border-zinc-800 px-2 py-1.5 text-[11px] text-zinc-500">
+                            接口未返回模型列表，请在下方手动填写模型名。
+                          </div>
+                        ) : (
+                          <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/50 p-1.5">
+                            {probed.models.map((m) => (
+                              <label
+                                key={m}
+                                className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-zinc-800/60"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked.includes(m)}
+                                  onChange={() => toggleChecked(m)}
+                                  className="accent-indigo-500"
+                                />
+                                <span className="truncate font-mono text-zinc-200">{m}</span>
+                                {m === probed.suggested && (
+                                  <span className="ml-auto shrink-0 rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                                    推荐
+                                  </span>
+                                )}
+                              </label>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div>
+                      <label className={labelCls} htmlFor="ms-manual">
+                        手动添加模型名（可选，多个用英文逗号分隔）
+                      </label>
+                      <input
+                        id="ms-manual"
+                        value={fManual}
+                        onChange={(e) => setFManual(e.target.value)}
+                        placeholder="如 deepseek-chat, deepseek-reasoner"
+                        autoComplete="off"
+                        spellCheck={false}
+                        className={`${inputCls} font-mono`}
+                      />
+                    </div>
+
+                    <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-400">
+                      <input
+                        type="checkbox"
+                        checked={fPersist}
+                        onChange={(e) => setFPersist(e.target.checked)}
+                        className="mt-0.5 accent-indigo-500"
+                      />
+                      <span>记住在此浏览器（取消勾选 = 仅本次会话有效，关闭标签页即清除 Key；公共电脑建议取消）</span>
+                    </label>
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={saveNewProvider}
+                        disabled={!fKey.trim()}
+                        className="rounded-lg bg-indigo-500 px-4 py-2 text-xs font-medium text-white transition hover:bg-indigo-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        保存并启用
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              )}
             </div>
-          </section>
+          )}
         </div>
       </div>
     </div>

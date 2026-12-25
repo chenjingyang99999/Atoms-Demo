@@ -4,9 +4,12 @@ import { useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { api, getUid } from "@/lib/client"
+import { useModels } from "@/lib/use-models"
 import type { Project } from "@/lib/types"
 import Toast, { type ToastData } from "@/components/Toast"
 import ConfirmDialog from "@/components/ConfirmDialog"
+import ModelSettings from "@/components/ModelSettings"
+import ModelSelector from "@/components/ModelSelector"
 
 const TEMPLATES = [
   {
@@ -64,6 +67,10 @@ export default function HomePage() {
   const [confirmTarget, setConfirmTarget] = useState<Project | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const deletingRef = useRef(false)
+  // —— 模型：内置模型（服务端）与自定义模型（浏览器本地）——
+  const modelManager = useModels()
+  const [showModelSettings, setShowModelSettings] = useState(false)
+  const customModelCount = modelManager.providers.reduce((n, p) => n + p.models.length, 0)
 
   useEffect(() => {
     getUid()
@@ -126,9 +133,22 @@ export default function HomePage() {
     <div className="mx-auto w-full max-w-5xl px-6 py-12">
       {/* Hero */}
       <header className="mb-10">
-        <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-zinc-700 bg-zinc-900/60 px-3 py-1 text-xs text-zinc-400">
-          <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
-          Agent · 规划 → 生成 → 沙箱预览 → 自修复
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-2 rounded-full border border-zinc-700 bg-zinc-900/60 px-3 py-1 text-xs text-zinc-400">
+            <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
+            Agent · 规划 → 生成 → 沙箱预览 → 自修复
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowModelSettings(true)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900/60 px-3 py-1 text-xs text-zinc-300 transition hover:border-indigo-500 hover:text-indigo-300"
+            title="查看内置模型 / 添加你自己的大模型 API Key，在对话框上方切换模型"
+          >
+            ⚙ 模型设置
+            {customModelCount > 0 && (
+              <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] text-indigo-300">{customModelCount}</span>
+            )}
+          </button>
         </div>
         <h1 className="text-4xl font-bold tracking-tight text-zinc-100">
          Jotbuild
@@ -137,8 +157,12 @@ export default function HomePage() {
           一句话描述你想要的应用，智能体会拆解需求、规划步骤、生成可运行的网页并在沙箱中实时预览。
           支持多轮改稿、自动修复运行时错误，项目自动保存。
         </p>
+        <p className="mt-2 text-xs text-zinc-500">
+          支持内置模型（免配置）与自定义模型：点右上角「⚙ 模型设置」添加你自己的 API Key（只保存在你的浏览器），
+          在输入框旁的模型选择器里随时切换。
+        </p>
         {/* 快速开始 */}
-        <div className="mt-6 flex gap-2">
+        <div className="mt-6 flex flex-wrap gap-2">
           <input
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
@@ -149,7 +173,13 @@ export default function HomePage() {
               }
             }}
             placeholder="描述你想做的应用，例如：做一个团队投票看板…"
-            className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm outline-none transition placeholder:text-zinc-600 focus:border-indigo-500 disabled:opacity-50"
+            className="min-w-[220px] flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm outline-none transition placeholder:text-zinc-600 focus:border-indigo-500 disabled:opacity-50"
+          />
+          <ModelSelector
+            manager={modelManager}
+            onManage={() => setShowModelSettings(true)}
+            disabled={busy}
+            className="w-[210px] shrink-0 [&>button]:py-3"
           />
           <button
             onClick={() => start(draft, "input")}
@@ -248,6 +278,11 @@ export default function HomePage() {
       </footer>
 
       <Toast toast={toast} />
+      <ModelSettings
+        open={showModelSettings}
+        onClose={() => setShowModelSettings(false)}
+        manager={modelManager}
+      />
       <ConfirmDialog
         open={!!confirmTarget}
         title={`删除项目「${confirmTarget?.title ?? ""}」？`}

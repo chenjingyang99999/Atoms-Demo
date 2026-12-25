@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { repo } from "@/lib/store"
-import { resolveLLM, resolveCustomLLM, chatCompletion, CODEGEN_SYSTEM, PLAN_SYSTEM, REVISE_SYSTEM, FIX_SYSTEM, categoryRule, completeHtml, type ResolvedLLM } from "@/lib/llm"
+import { chatCompletion, CODEGEN_SYSTEM, PLAN_SYSTEM, REVISE_SYSTEM, FIX_SYSTEM, categoryRule, completeHtml } from "@/lib/llm"
+import { resolveSelectedLLM, type ModelRequestBody } from "@/lib/model-selection"
 import { looksLikeHtml, htmlChanged, auditHtml } from "@/lib/html"
 import { runHtmlInSandbox, type RuntimeReport } from "@/lib/runtime-check"
 import type { AgentStep, StreamEvent } from "@/lib/types"
@@ -34,7 +35,7 @@ function parsePlanJson(raw: string): { title?: string; category?: string; plan?:
 }
 
 export async function POST(req: Request) {
-  let body: { projectId?: string; prompt?: string; llm?: { provider?: string; baseURL?: string; model?: string; apiKey?: string } }
+  let body: ModelRequestBody & { projectId?: string; prompt?: string }
   try {
     body = await req.json()
   } catch {
@@ -49,35 +50,27 @@ export async function POST(req: Request) {
   if (!project) return bad("项目不存在")
   const revise = project.html.length > 0
 
-  // —— 模型选择：用户自配模型优先（Key 仅随本次请求进入内存使用），否则用站点默认模型 ——
-  const custom = body.llm && typeof body.llm === "object" ? body.llm : null
-  const usingDefault = !(custom && typeof custom.apiKey === "string" && custom.apiKey.trim())
-  let llm: ResolvedLLM
-  if (!usingDefault && custom) {
-    const r = resolveCustomLLM({
-      apiKey: custom.apiKey,
-      provider: typeof custom.provider === "string" ? custom.provider : undefined,
-      baseURL: typeof custom.baseURL === "string" ? custom.baseURL : undefined,
-      model: typeof custom.model === "string" ? custom.model : undefined,
-    })
-    if (!r.ok) return NextResponse.json({ error: r.message, code: r.code }, { status: 400 })
-    llm = r.llm
-  } else {
-    const resolved = await resolveLLM()
-    if (!resolved.ok) {
-      return NextResponse.json({ error: resolved.message, code: resolved.code }, { status: 503 })
-    }
-    llm = resolved.llm
+  // —— 模型选择：内置模型（服务端 Key）/ 用户自定义模型（Key 随本次请求临时进入内存）——
+  const selected = await resolveSelectedLLM(body)
+  if (!selected.ok) {
+    const status = selected.code === "NO_BUILTIN" ? 503 : 400
+    return NextResponse.json({ error: selected.message, code: selected.code }, { status })
   }
+  const llm = selected.llm
+  const builtin = selected.builtin
+  const modelDisplay = builtin ? `${builtin.label}（${builtin.providerLabel} / ${builtin.model}）` : `${llm.providerLabel} / ${llm.model}`
 
-  // —— 成本闸门：只对站点默认模型（站长承担费用）按匿名身份 + 自然日计数；用户自配 Key 不占站长额度 ——
-  if (usingDefault) {
+  // —— 成本闸门：只对内置模型按「匿名身份 + 自然日 + 模型」分别计数；用户自配 Key 不占站长额度 ——
+  if (builtin) {
     const day = new Date().toISOString().slice(0, 10)
-    const limit = Number(process.env.DAILY_LIMIT || 30)
-    const count = await repo.incrementUsage(`${uid}:${day}`)
+    const limit = builtin.dailyLimit || Number(process.env.DAILY_LIMIT || 30)
+    const count = await repo.incrementUsage(`${uid}:${day}:${builtin.id}`)
     if (count > limit) {
       return NextResponse.json(
-        { error: `今日生成次数已达上限（${limit} 次/天）。为防止公开链接被刷爆的成本闸门，请明天再试，或在「模型设置」中使用你自己的 API Key。`, code: "RATE_LIMITED" },
+        {
+          error: `今日「${builtin.label}」的使用次数已达上限（${limit} 次/天）。可以切换其他内置模型，或在「模型设置」中使用你自己的 API Key。`,
+          code: "RATE_LIMITED",
+        },
         { status: 429 },
       )
     }
@@ -177,7 +170,7 @@ export async function POST(req: Request) {
             if (parsed.title) title = parsed.title
             if (parsed.category && ["landing", "tool", "game", "general"].includes(parsed.category)) category = parsed.category
             if (Array.isArray(parsed.plan)) plan = parsed.plan.slice(0, 5)
-            return { detail: `识别为「${category}」类需求 · ${title} · ${llm.providerLabel} / ${llm.model}`, tokens: t }
+            return { detail: `识别为「${category}」类需求 · ${title} · ${modelDisplay}`, tokens: t }
           })
 
           await step("plan", "制定计划", async () => ({

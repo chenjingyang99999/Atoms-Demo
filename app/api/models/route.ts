@@ -1,24 +1,21 @@
 import { NextResponse } from "next/server"
-import { resolveLLM } from "@/lib/llm"
+import { publicBuiltinModels } from "@/lib/builtin-models"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 /**
- * 返回站点默认模型是否可用（只返回厂商与模型名，绝不下发 Key）。
- * 用户自配模型只存在浏览器本地，由前端直接读取，不经过这个接口。
+ * 返回站点内置模型列表（含每个模型的展示名、标签、说明、每日限额，绝不含任何 Key）。
+ * 内置模型由站点管理员在 jotbuild.models.json 中声明，并会自动同步厂商最新模型列表。
+ * 用户自配模型只存在浏览器本地，不经过这个接口。
  */
-export async function GET() {
-  const r = await resolveLLM()
-  if (!r.ok) {
-    return NextResponse.json({ serverDefault: { available: false } })
+export async function GET(req: Request) {
+  let refresh = false
+  try {
+    refresh = new URL(req.url).searchParams.get("refresh") === "1"
+  } catch {
+    /* 忽略非法 URL */
   }
-  return NextResponse.json({
-    serverDefault: {
-      available: true,
-      provider: r.llm.provider,
-      providerLabel: r.llm.providerLabel,
-      model: r.llm.model,
-    },
-  })
+  const data = await publicBuiltinModels({ refresh })
+  return NextResponse.json(data)
 }

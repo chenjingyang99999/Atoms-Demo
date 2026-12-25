@@ -22,6 +22,8 @@ export interface ResolvedLLM {
   providerLabel: string;
   model: string;
   baseURL: string;
+  /** 仅服务端内存中使用，绝不序列化返回给前端 */
+  apiKey: string;
   maxTokens: number;
   client: OpenAI;
 }
@@ -61,6 +63,25 @@ function extractModelIds(json: unknown): string[] {
     }
   }
   return ids;
+}
+
+/** 返回可用的对话模型 id 列表；请求失败返回 null */
+export async function listChatModels(providerId: string, baseURL: string, key: string): Promise<string[] | null> {
+  const spec =
+    findProvider(providerId) ?? ({ id: providerId, label: providerId, baseURL, defaultModel: "" } as ProviderSpec);
+  const r = await listModels(spec, baseURL, key);
+  if (!r.ok) return null;
+  return r.models.filter((id) => id && !NON_CHAT_MODEL.test(id));
+}
+
+/** 构造 OpenAI 兼容客户端（供内置模型与自定义模型共用） */
+export function createLLMClient(apiKey: string, baseURL: string): OpenAI {
+  return new OpenAI({
+    apiKey,
+    baseURL,
+    timeout: 240_000,
+    maxRetries: 1,
+  });
 }
 
 /** GET <baseURL>/models，用于验证 Key 有效性与列出可用模型 */
@@ -269,6 +290,7 @@ export async function resolveLLM(): Promise<LLMResolution> {
         providerLabel: spec.label,
         model,
         baseURL,
+        apiKey: key,
         maxTokens,
         client,
       },
@@ -348,6 +370,7 @@ export function resolveCustomLLM(input: CustomLLMInput): LLMResolution {
       providerLabel: spec.label,
       model: finalModel,
       baseURL,
+      apiKey: key,
       maxTokens: maxTokensFromEnv(),
       client,
     },

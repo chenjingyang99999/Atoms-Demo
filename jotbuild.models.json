@@ -1,0 +1,33 @@
+{
+  "providers": {
+    "deepseek": {
+      "label": "DeepSeek",
+      "apiKeyEnv": ["LLM_API_KEY", "DEEPSEEK_API_KEY"],
+      "baseURL": "https://api.deepseek.com/v1",
+      "autoDiscover": true,
+      "include": "^deepseek-",
+      "exclude": "(embed|rerank|whisper|tts|audio|image)"
+    }
+  },
+  "builtinModels": [
+    {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "label": "DeepSeek Pro",
+      "badge": "Pro",
+      "description": "旗舰推理模型，复杂交互、多轮改稿与验收更稳",
+      "dailyLimit": 10
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "label": "DeepSeek Flash",
+      "badge": "Flash",
+      "description": "响应更快，适合日常页面与轻量工具",
+      "dailyLimit": 30
+    }
+  ],
+  "sync": {
+    "ttlSeconds": 600
+  }
+}

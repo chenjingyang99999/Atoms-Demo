@@ -7,24 +7,10 @@ import AgentTimeline from "./AgentTimeline"
 import PreviewCanvas from "./PreviewCanvas"
 import Toast, { type ToastData } from "./Toast"
 import ModelSettings from "./ModelSettings"
+import ModelSelector from "./ModelSelector"
 import { api, getUid } from "@/lib/client"
-import { providerLabel } from "@/lib/providers"
-import {
-  DEFAULT_MODEL_ID,
-  activeLLMPayload,
-  getSelectedModelId,
-  loadModels,
-  setSelectedModelId as persistSelectedModelId,
-  type UserModelConfig,
-} from "@/lib/model-config"
+import { useModels } from "@/lib/use-models"
 import type { AgentStep, ChatMessage, Project, Version } from "@/lib/types"
-
-interface ServerDefaultInfo {
-  available: boolean
-  provider?: string
-  providerLabel?: string
-  model?: string
-}
 
 interface Props {
   projectId: string
@@ -45,12 +31,10 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
   const [toast, setToast] = useState<ToastData | null>(null)
   const [sharing, setSharing] = useState(false)
   const [rollingBackId, setRollingBackId] = useState<number | null>(null)
-  // —— 模型选择：用户自配模型（浏览器本地）与站点默认模型并存 ——
-  const [models, setModels] = useState<UserModelConfig[]>([])
-  const [selectedId, setSelectedId] = useState<string>(DEFAULT_MODEL_ID)
-  const [serverDefault, setServerDefault] = useState<ServerDefaultInfo | null>(null)
+  // —— 模型选择：内置模型（服务端）与自定义模型（浏览器本地按服务商管理）——
+  const modelManager = useModels()
   const [showModelSettings, setShowModelSettings] = useState(false)
-  const [modelMenuOpen, setModelMenuOpen] = useState(false)
+  const currentModelPayload = modelManager.payload
 
   const notify = useCallback((text: string, kind: "info" | "success" | "error" = "info") => {
     setToast({ text, kind })
@@ -107,40 +91,6 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
     getUid()
     load()
   }, [load])
-
-  // 读取浏览器本地的自定义模型列表与当前选择，并查询站点默认模型是否可用
-  useEffect(() => {
-    const list = loadModels()
-    setModels(list)
-    const saved = getSelectedModelId()
-    const valid = saved !== DEFAULT_MODEL_ID && list.some((m) => m.id === saved) ? saved : DEFAULT_MODEL_ID
-    setSelectedId(valid)
-    if (valid !== saved) persistSelectedModelId(valid)
-    fetch("/api/models")
-      .then((r) => r.json())
-      .then((d: { serverDefault?: ServerDefaultInfo }) => setServerDefault(d.serverDefault ?? { available: false }))
-      .catch(() => setServerDefault({ available: false }))
-  }, [])
-
-  const handleModelsChanged = useCallback((next: UserModelConfig[], nextSelectedId: string) => {
-    setModels(next)
-    setSelectedId(nextSelectedId)
-    persistSelectedModelId(nextSelectedId)
-  }, [])
-
-  const chooseModel = useCallback((id: string) => {
-    setSelectedId(id)
-    persistSelectedModelId(id)
-    setModelMenuOpen(false)
-  }, [])
-
-  const activeUserModel = models.find((m) => m.id === selectedId)
-  const activeModelLabel = activeUserModel
-    ? activeUserModel.label
-    : serverDefault?.available
-      ? `默认 · ${serverDefault.providerLabel} / ${serverDefault.model}`
-      : "未配置模型"
-  const hasAnyModel = !!activeUserModel || !!serverDefault?.available
 
   useEffect(() => {
     msgEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" })
@@ -232,8 +182,8 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
         const res = await fetch("/api/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-uid": getUid() },
-          // 使用站点默认模型时不带任何 Key；使用自配模型时才随 HTTPS 临时携带
-          body: JSON.stringify({ projectId, prompt, llm: activeLLMPayload() }),
+          // 内置模型只传 model id（Key 在服务端）；自定义模型才随 HTTPS 临时携带 Key
+          body: JSON.stringify({ projectId, prompt, model: currentModelPayload }),
           signal: ac.signal,
         })
         if (!res.ok) {
@@ -284,7 +234,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
         abortRef.current = null
       }
     },
-    [projectId, handleEvent, notify],
+    [projectId, handleEvent, notify, currentModelPayload],
   )
 
   // 首次带 prompt 进入：自动开始生成
@@ -319,7 +269,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
       try {
         const r = await api<{ ok: boolean; html: string }>("/api/fix", {
           method: "POST",
-          body: JSON.stringify({ projectId, error, llm: activeLLMPayload() }),
+          body: JSON.stringify({ projectId, error, model: currentModelPayload }),
         })
         if (!r.ok) throw new Error("自动修复未通过服务端沙箱复验，已保留原版本")
         setHtml(r.html)
@@ -350,7 +300,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
         if (!failed) setFixStatus("idle")
       }
     },
-    [html, running, projectId, refreshVersions, notify],
+    [html, running, projectId, refreshVersions, notify, currentModelPayload],
   )
 
   async function share() {
@@ -495,89 +445,20 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
 
         {/* 输入区 */}
         <div className="border-t border-zinc-800 p-3">
-          {/* 模型选择：站点默认 + 用户自配模型 */}
+          {/* 模型选择：内置模型 + 自定义模型 */}
           <div className="mb-2 flex items-center gap-2">
-            <div className="relative min-w-0 flex-1">
-              <button
-                type="button"
-                onClick={() => setModelMenuOpen((v) => !v)}
-                disabled={running}
-                className={`flex w-full items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                  hasAnyModel
-                    ? "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-indigo-500"
-                    : "border-amber-700/60 bg-amber-950/20 text-amber-300 hover:border-amber-500"
-                }`}
-                title="选择本次生成使用的模型"
-              >
-                <span className="shrink-0 text-zinc-500">模型</span>
-                <span className="truncate font-medium">{activeModelLabel}</span>
-                <span className="ml-auto shrink-0 text-zinc-500">▾</span>
-              </button>
-              {modelMenuOpen && (
-                <>
-                  <div className="fixed inset-0 z-10" onClick={() => setModelMenuOpen(false)} />
-                  <div className="absolute bottom-full left-0 z-20 mb-1 max-h-72 w-full min-w-[280px] overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-950 p-1 shadow-2xl">
-                    <button
-                      type="button"
-                      onClick={() => chooseModel(DEFAULT_MODEL_ID)}
-                      disabled={!serverDefault?.available}
-                      className={`flex w-full flex-col rounded-md px-2 py-1.5 text-left text-xs transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50 ${
-                        selectedId === DEFAULT_MODEL_ID && serverDefault?.available ? "bg-indigo-950/40" : ""
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-zinc-200">
-                          站点默认
-                          {serverDefault?.available ? ` · ${serverDefault.providerLabel} / ${serverDefault.model}` : ""}
-                        </span>
-                        {selectedId === DEFAULT_MODEL_ID && serverDefault?.available && (
-                          <span className="shrink-0 text-[10px] text-indigo-400">✓ 当前</span>
-                        )}
-                      </div>
-                      <div className="text-[10px] text-zinc-500">
-                        {serverDefault?.available ? "站长提供，无需配置 Key" : "站点未配置默认模型"}
-                      </div>
-                    </button>
-                    {models.map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => chooseModel(m.id)}
-                        className={`flex w-full flex-col rounded-md px-2 py-1.5 text-left text-xs transition hover:bg-zinc-800 ${
-                          selectedId === m.id ? "bg-indigo-950/40" : ""
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-zinc-200">{m.label}</span>
-                          {selectedId === m.id && <span className="shrink-0 text-[10px] text-indigo-400">✓ 当前</span>}
-                        </div>
-                        <div className="truncate text-[10px] text-zinc-500">
-                          {providerLabel(m.provider)} · {m.model}
-                          {!m.persisted ? " · 仅本次会话" : ""}
-                        </div>
-                      </button>
-                    ))}
-                    <div className="my-1 border-t border-zinc-800" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setModelMenuOpen(false)
-                        setShowModelSettings(true)
-                      }}
-                      className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs text-indigo-300 transition hover:bg-zinc-800"
-                    >
-                      ⚙ 管理模型 / 添加模型…
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
+            <ModelSelector
+              manager={modelManager}
+              onManage={() => setShowModelSettings(true)}
+              disabled={running}
+              className="min-w-0 flex-1"
+            />
             <button
               type="button"
               onClick={() => setShowModelSettings(true)}
               disabled={running}
               className="shrink-0 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-400 transition hover:border-indigo-500 hover:text-indigo-300 disabled:cursor-not-allowed disabled:opacity-50"
-              title="模型设置：自定义你的大模型"
+              title="模型设置：内置模型与自定义你的大模型"
             >
               ⚙ 模型设置
             </button>
@@ -640,10 +521,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
       <ModelSettings
         open={showModelSettings}
         onClose={() => setShowModelSettings(false)}
-        models={models}
-        selectedId={selectedId}
-        serverDefault={serverDefault}
-        onChanged={handleModelsChanged}
+        manager={modelManager}
       />
     </div>
   )
