@@ -49,6 +49,8 @@ export interface Repo {
   addVersion(projectId: string, html: string, label: string): Promise<Version>
   listVersions(projectId: string): Promise<Version[]>
   incrementUsage(key: string): Promise<number>
+  /** 生成失败/被停止时退回本次计数，保证「每日次数」只统计真实产出 */
+  decrementUsage(key: string): Promise<number>
 }
 
 const SCHEMA = `
@@ -260,6 +262,14 @@ export const sqliteRepo: Repo = {
     const next = Number(cur?.count ?? 0) + 1
     if (cur) run("UPDATE usage SET count = ? WHERE key = ?", [next, key])
     else run("INSERT INTO usage (key, count) VALUES (?,?)", [key, next])
+    return next
+  },
+  async decrementUsage(key) {
+    await getStore()
+    const cur = rows("SELECT count FROM usage WHERE key = ?", [key])[0]
+    if (!cur) return 0
+    const next = Math.max(0, Number(cur.count) - 1)
+    run("UPDATE usage SET count = ? WHERE key = ?", [next, key])
     return next
   },
 }

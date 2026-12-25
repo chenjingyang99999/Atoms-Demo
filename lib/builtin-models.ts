@@ -338,6 +338,7 @@ export async function resolveBuiltinLLM(modelId?: string): Promise<BuiltinResolu
       apiKey: meta.apiKey,
       maxTokens: meta.maxTokens,
       extraBody: meta.extraBody,
+      builtinLabel: target.label,
       client: createLLMClient(meta.apiKey, meta.baseURL),
     },
   };

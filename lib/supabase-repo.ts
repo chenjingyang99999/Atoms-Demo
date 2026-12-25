@@ -155,5 +155,17 @@ export function createSupabaseRepo(url: string, key: string): Repo {
       await call("usage", { method: "POST", body: JSON.stringify({ key: k, count: 1 }) })
       return 1
     },
+    async decrementUsage(k) {
+      const rows = await call<{ key: string; count: number }[]>(
+        `usage?key=eq.${encodeURIComponent(k)}&select=*&limit=1`,
+      )
+      if (!rows[0]) return 0
+      const next = Math.max(0, Number(rows[0].count) - 1)
+      await call(`usage?key=eq.${encodeURIComponent(k)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ count: next }),
+      })
+      return next
+    },
   }
 }

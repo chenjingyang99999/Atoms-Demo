@@ -28,6 +28,8 @@ export interface ResolvedLLM {
   client: OpenAI;
   /** 附加到对话请求体的厂商参数（如 { thinking: { type: "disabled" } }），内置模型可在 jotbuild.models.json 中配置 */
   extraBody?: Record<string, unknown>;
+  /** 内置模型的展示名（仅内置模型设置），用于把上游错误翻译成面向用户的真实原因 */
+  builtinLabel?: string;
 }
 
 export type LLMResolution =

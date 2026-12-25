@@ -61,14 +61,16 @@ export async function POST(req: Request) {
   const modelDisplay = builtin ? `${builtin.label}（${builtin.providerLabel} / ${builtin.model}）` : `${llm.providerLabel} / ${llm.model}`
 
   // —— 成本闸门：只对内置模型按「匿名身份 + 自然日 + 模型」分别计数；用户自配 Key 不占站长额度 ——
+  let usageKey: string | null = null
   if (builtin) {
     const day = new Date().toISOString().slice(0, 10)
     const limit = builtin.dailyLimit || Number(process.env.DAILY_LIMIT || 30)
-    const count = await repo.incrementUsage(`${uid}:${day}:${builtin.id}`)
+    usageKey = `${uid}:${day}:${builtin.id}`
+    const count = await repo.incrementUsage(usageKey)
     if (count > limit) {
       return NextResponse.json(
         {
-          error: `今日「${builtin.label}」的使用次数已达上限（${limit} 次/天）。可以切换其他内置模型，或在「模型设置」中使用你自己的 API Key。`,
+          error: `今日内置模型「${builtin.label}」的免费次数已用完（每人每天 ${limit} 次，次日重置）。这是你个人的每日免费次数达到上限，不是生成服务故障；可以切换其他内置模型，或在「模型设置」中填写自己的 API Key 继续使用。`,
           code: "RATE_LIMITED",
         },
         { status: 429 },
@@ -116,6 +118,8 @@ export async function POST(req: Request) {
       }
       const steps: AgentStep[] = []
       let tokens = 0
+      // 是否产出了保存下来的产物；未产出（失败/超时/手动停止）时退回本次内置模型计数，保证每日次数只统计真实生成
+      let saved = false
 
       const step = async (key: string, name: string, fn: () => Promise<{ detail?: string; tokens?: number }>) => {
         ensureAlive()
@@ -327,6 +331,7 @@ export async function POST(req: Request) {
         // —— 落库（用户已停止则不保存，避免刷新后凭空出现产物）——
         ensureAlive()
         await repo.updateProject(projectId, { html, title })
+        saved = true
         await repo.addVersion(projectId, html, revise ? "改稿" : "初始版本")
         const assistant = await repo.addMessage(projectId, "assistant", `已生成「${title}」，可在右侧预览中体验与继续改稿。`, JSON.stringify({ steps, tokens, runtime: runtimeReport }))
 
@@ -343,9 +348,20 @@ export async function POST(req: Request) {
         // 用户主动停止：不写错误消息、不回传事件
         if (cancelled) return
         const message = err instanceof Error ? err.message : String(err)
-        send({ type: "error", message: `生成失败：${message}` })
+        send({
+          type: "error",
+          message: `生成失败：${message}`,
+          code: err instanceof Error && err.name === "LLMError" ? "LLM_ERROR" : undefined,
+        })
         await repo.addMessage(projectId, "error", `生成失败：${message}`, undefined)
       } finally {
+        if (usageKey && !saved) {
+          try {
+            await repo.decrementUsage(usageKey)
+          } catch {
+            /* 回退计数失败不影响主流程 */
+          }
+        }
         signal.removeEventListener("abort", onAbort)
         try {
           controller.close()

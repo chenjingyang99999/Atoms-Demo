@@ -7,11 +7,103 @@ export type { ResolvedLLM, CustomLLMInput, ProbeResult } from "./llm-provider";
 
 type ChatParams = OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming;
 
+type LLMErrorKind = "BALANCE" | "RATE_LIMIT" | "AUTH" | "MODEL_NOT_FOUND";
+
+/** 识别上游模型服务错误类型：区分「服务端余额/充值额度用尽」「限流」「密钥失效」「模型不存在」 */
+function classifyLLMError(err: unknown): { kind: LLMErrorKind | null; status?: number; detail: string } {
+  const e = (err ?? {}) as { status?: unknown; code?: unknown; type?: unknown; message?: unknown };
+  const detail = err instanceof Error ? err.message : typeof e.message === "string" ? e.message : String(err);
+  const parsedStatus = typeof e.status === "number" ? e.status : Number((detail.match(/^\s*(\d{3})\b/) ?? [])[1]);
+  const status = Number.isFinite(parsedStatus) ? parsedStatus : undefined;
+  const code = typeof e.code === "string" ? e.code : "";
+  const type = typeof e.type === "string" ? e.type : "";
+  const text = `${detail} ${code} ${type}`;
+
+  if (
+    status === 402 ||
+    /insufficient[_\s-]?(?:balance|quota|credit|funds)|credit balance|out of credits?|exceeded your current quota|quota exceeded|balance is (?:not enough|insufficient)|余额不足|欠费|账户余额|充值额度/i.test(
+      text,
+    )
+  ) {
+    return { kind: "BALANCE", status, detail };
+  }
+  if (status === 429 || /rate[_\s-]?limit|too many requests|resource[_\s-]?exhausted/i.test(text)) {
+    return { kind: "RATE_LIMIT", status, detail };
+  }
+  if (
+    status === 401 ||
+    status === 403 ||
+    /invalid[_\s-]?api[_\s-]?key|incorrect api key|unauthorized|authentication|permission denied|api key.*(?:invalid|expired)/i.test(
+      text,
+    )
+  ) {
+    return { kind: "AUTH", status, detail };
+  }
+  if (
+    (status === 400 || status === 404) &&
+    /model[_\s-]?not[_\s-]?found|model.*does not exist|unknown model|unsupported model|model_not_exist|no such model/i.test(
+      text,
+    )
+  ) {
+    return { kind: "MODEL_NOT_FOUND", status, detail };
+  }
+  return { kind: null, status, detail };
+}
+
+function friendlyLLMMessage(kind: LLMErrorKind, builtinLabel: string | undefined, modelName: string, raw: string): string {
+  if (builtinLabel) {
+    const name = `内置模型「${builtinLabel}」`;
+    if (kind === "BALANCE") {
+      return (
+        `${name}暂时不可用：服务端 API 账户的充值额度已用尽（厂商原始返回：${raw}）。` +
+        `这是站点提供的内置模型服务余额耗尽，不是你的每日使用次数用完。请联系站长充值，或在「模型设置」中填写你自己的 API Key 继续使用（也可以切换其他内置模型）。`
+      );
+    }
+    if (kind === "RATE_LIMIT") {
+      return `${name}暂时受限：上游服务商限流或繁忙（厂商原始返回：${raw}）。请稍后重试，或切换其他内置模型，或在「模型设置」中使用自己的 API Key。`;
+    }
+    if (kind === "AUTH") {
+      return `${name}配置异常：服务端 API Key 无效或已失效（厂商原始返回：${raw}）。请联系站长检查服务端密钥配置，或在「模型设置」中使用自己的 API Key。`;
+    }
+    return `${name}当前不可用：服务商侧不存在该模型或已下线（厂商原始返回：${raw}）。请刷新页面后选择其他内置模型，或联系站长同步模型配置。`;
+  }
+  const name = `你选择的自定义模型（${modelName}）`;
+  if (kind === "BALANCE") {
+    return `${name}API 账户余额/充值额度已用尽（厂商原始返回：${raw}）。请前往对应服务商充值，或在「模型设置」中更换 API Key / 模型。`;
+  }
+  if (kind === "RATE_LIMIT") {
+    return `${name}被服务商限流或繁忙（厂商原始返回：${raw}）。请稍后重试，或在「模型设置」中切换其他模型。`;
+  }
+  if (kind === "AUTH") {
+    return `${name}的 API Key 无效或无权限（厂商原始返回：${raw}）。请在「模型设置」中检查并重新填写 API Key。`;
+  }
+  return `${name}的模型名不存在或当前 API Key 无权访问（厂商原始返回：${raw}）。请在「模型设置」中检查模型名与权限。`;
+}
+
+/** 把上游模型服务错误翻译成面向用户的真实原因（区分个人次数限制与服务端余额/密钥/限流问题） */
+function normalizeLLMError(err: unknown, llm: ResolvedLLM): Error {
+  const { kind, detail } = classifyLLMError(err);
+  if (!kind) return err instanceof Error ? err : new Error(String(err));
+  const raw = detail.replace(/\s+/g, " ").trim().slice(0, 180);
+  const wrapped = new Error(friendlyLLMMessage(kind, llm.builtinLabel, `${llm.providerLabel} / ${llm.model}`, raw));
+  wrapped.name = "LLMError";
+  return wrapped;
+}
+
 /**
  * 统一对话调用：对各家模型的参数差异做一次自动兜底重试
  * （如部分模型只认 max_completion_tokens、不支持 temperature / response_format）。
  */
 export async function chatCompletion(llm: ResolvedLLM, body: ChatParams, signal?: AbortSignal) {
+  try {
+    return await requestChatCompletion(llm, body, signal);
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    throw normalizeLLMError(err, llm);
+  }
+}
+
+async function requestChatCompletion(llm: ResolvedLLM, body: ChatParams, signal?: AbortSignal) {
   const opts = signal ? { signal } : undefined;
   // 合并内置模型配置的厂商附加参数（如关闭思考模式）
   const requestBody = { ...body, ...(llm.extraBody ?? {}) } as ChatParams;
