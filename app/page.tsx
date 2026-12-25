@@ -131,7 +131,7 @@ export default function HomePage() {
           Agent · 规划 → 生成 → 沙箱预览 → 自修复
         </div>
         <h1 className="text-4xl font-bold tracking-tight text-zinc-100">
-         Atoms
+         Jotbuild
         </h1>
         <p className="mt-2 max-w-xl text-zinc-400">
           一句话描述你想要的应用，智能体会拆解需求、规划步骤、生成可运行的网页并在沙箱中实时预览。

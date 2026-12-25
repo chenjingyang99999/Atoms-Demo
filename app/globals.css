@@ -23,7 +23,7 @@ body {
 }
 
 /* 生成中指示灯的呼吸动画 */
-@keyframes atoms-pulse {
+@keyframes jotbuild-pulse {
   0%,
   100% {
     opacity: 1;
@@ -32,8 +32,8 @@ body {
     opacity: 0.35;
   }
 }
-.atoms-pulse {
-  animation: atoms-pulse 1.2s ease-in-out infinite;
+.jotbuild-pulse {
+  animation: jotbuild-pulse 1.2s ease-in-out infinite;
 }
 
 /* 步骤时间线进入动画 */

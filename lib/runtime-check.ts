@@ -246,11 +246,11 @@ export async function runHtmlInSandbox(html: string, opts?: { timeoutMs?: number
       const input = textInputs[0]
       const fill = input.tagName.toLowerCase() === "textarea" ? "运行时验收：完成一次真实操作" : "运行时验收"
       input.value = fill
-      input.setAttribute("data-atoms-probe-input", "1")
+      input.setAttribute("data-jotbuild-probe-input", "1")
       runInCtx(
         ctx,
         `(function(){
-          var el = document.querySelector('[data-atoms-probe-input]');
+          var el = document.querySelector('[data-jotbuild-probe-input]');
           if (!el) return;
           el.dispatchEvent(new Event('input', { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -269,11 +269,11 @@ export async function runHtmlInSandbox(html: string, opts?: { timeoutMs?: number
       return
     }
     const before = snap()
-    target.setAttribute("data-atoms-probe-btn", "1")
+    target.setAttribute("data-jotbuild-probe-btn", "1")
     const clicked = runInCtx(
       ctx,
       `(function(){
-        var el = document.querySelector('[data-atoms-probe-btn]');
+        var el = document.querySelector('[data-jotbuild-probe-btn]');
         if (el) el.click();
       })()`,
       Math.max(1000, scriptTimeoutMs),

@@ -47,7 +47,7 @@ export default function AgentTimeline({ steps }: { steps: AgentStep[] }) {
                 onClick={() => setOpenStep(openStep === s.key + i ? null : s.key + i)}
                 className="flex w-full items-center gap-2 rounded py-0.5 text-left transition hover:text-zinc-200"
               >
-                <span className={`${COLOR[s.status]} ${s.status === "running" ? "atoms-pulse" : ""} w-3`}>
+                <span className={`${COLOR[s.status]} ${s.status === "running" ? "jotbuild-pulse" : ""} w-3`}>
                   {ICON[s.status]}
                 </span>
                 <span className="text-zinc-300">{s.name}</span>

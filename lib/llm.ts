@@ -43,7 +43,7 @@ const CATEGORY_RULES: Record<string, string> = {
 - 空状态与首次引导清晰，不留死按钮。`,
 };
 
-export const CODEGEN_SYSTEM = `你是 Atoms 智能体的「代码实现」阶段，负责把需求直接实现为一个可独立运行的单文件网页。
+export const CODEGEN_SYSTEM = `你是 Jotbuild 智能体的「代码实现」阶段，负责把需求直接实现为一个可独立运行的单文件网页。
 
 【输出格式（必须严格遵守，违反即失败）】
 - 只输出一个完整的 HTML 文档：以 <!DOCTYPE html> 开头，以 </html> 结尾。
@@ -76,11 +76,11 @@ export function categoryRule(category: string): string {
   return CATEGORY_RULES[category] || CATEGORY_RULES.general;
 }
 
-export const PLAN_SYSTEM = `你是 Atoms 智能体的「需求理解与规划」阶段。根据用户需求，输出严格的 JSON（不要输出任何其他内容）：
+export const PLAN_SYSTEM = `你是 Jotbuild 智能体的「需求理解与规划」阶段。根据用户需求，输出严格的 JSON（不要输出任何其他内容）：
 {"title": "项目名(≤12字,中英文均可)", "category": "landing|tool|game|general 之一", "plan": ["步骤1", "步骤2", "步骤3(3-5条，每条≤20字)"]}
 判定 category：落地页/官网/首页/宣传→landing；计算器/清单/计时器/转换器/工具→tool；游戏/snake/2048/贪吃蛇/迷宫→game；其余→general。`;
 
-export const REVISE_SYSTEM = `你是 Atoms 智能体的「增量改稿」阶段。用户在一个已有的网页应用上提出修改指令，你输出修改后的【完整】HTML 文档。
+export const REVISE_SYSTEM = `你是 Jotbuild 智能体的「增量改稿」阶段。用户在一个已有的网页应用上提出修改指令，你输出修改后的【完整】HTML 文档。
 
 【改稿纪律（必须遵守）】
 - 本次输出必须真实体现用户的新指令，与旧版本存在可验证的差异（结构、样式、逻辑、文案至少一处以上实质变化）。若你输出的文档与旧版本完全相同，视为失败。
@@ -94,7 +94,7 @@ export const REVISE_SYSTEM = `你是 Atoms 智能体的「增量改稿」阶段�
 - 输出前自查：本次指令要求的每一点都已落实；所有按钮与输入控件都有事件绑定；代码完整闭合到 </html>。
 - 控制篇幅：不要在改稿时大幅膨胀代码，保证完整输出到 </html>。`;
 
-export const FIX_SYSTEM = `你是 Atoms 智能体的「自检修复」阶段。用户提供的网页存在运行时错误或交互缺陷。请定位并修复问题，输出修复后的完整 HTML 文档。
+export const FIX_SYSTEM = `你是 Jotbuild 智能体的「自检修复」阶段。用户提供的网页存在运行时错误或交互缺陷。请定位并修复问题，输出修复后的完整 HTML 文档。
 
 【修复纪律（必须遵守）】
 - 针对报错或检查出的问题做精准修复，同时不得破坏已有功能与视觉。

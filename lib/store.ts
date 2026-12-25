@@ -89,13 +89,13 @@ interface StoreState {
   persistTimer: NodeJS.Timeout | null
 }
 
-const g = globalThis as unknown as { __atomsStore?: StoreState }
+const g = globalThis as unknown as { __jotbuildStore?: StoreState }
 
 const DATA_DIR = path.join(process.cwd(), "data")
-const DB_FILE = path.join(DATA_DIR, "atoms.db")
+const DB_FILE = path.join(DATA_DIR, "jotbuild.db")
 
 async function getStore(): Promise<StoreState> {
-  if (g.__atomsStore) return g.__atomsStore
+  if (g.__jotbuildStore) return g.__jotbuildStore
   const initSqlJs = loadSqlJs()
   const SQL = await initSqlJs({
     locateFile: (f: string) => path.join(process.cwd(), "node_modules", "sql.js", "dist", f),
@@ -109,14 +109,14 @@ async function getStore(): Promise<StoreState> {
   const db = data ? new SQL.Database(new Uint8Array(data)) : new SQL.Database()
   db.exec(SCHEMA)
   const state: StoreState = { db, persistTimer: null }
-  g.__atomsStore = state
+  g.__jotbuildStore = state
   persist()
   return state
 }
 
 /** 导出整个库写入磁盘（sql.js 是内存库，写操作后调用）。生产只读环境会静默降级为纯内存。 */
 function persist() {
-  const state = g.__atomsStore
+  const state = g.__jotbuildStore
   if (!state) return
   if (state.persistTimer) clearTimeout(state.persistTimer)
   state.persistTimer = setTimeout(() => {
@@ -130,7 +130,7 @@ function persist() {
 }
 
 function rows(s: string, params: unknown[] = []): Record<string, unknown>[] {
-  const state = g.__atomsStore
+  const state = g.__jotbuildStore
   if (!state) return []
   const stmt = state.db.prepare(s)
   const out: Record<string, unknown>[] = []
@@ -144,14 +144,14 @@ function rows(s: string, params: unknown[] = []): Record<string, unknown>[] {
 }
 
 function run(s: string, params: unknown[] = []) {
-  const state = g.__atomsStore
+  const state = g.__jotbuildStore
   if (!state) return
   state.db.run(s, params as never[])
   persist()
 }
 
 function lastId(): number {
-  const state = g.__atomsStore!
+  const state = g.__jotbuildStore!
   const r = state.db.exec("SELECT last_insert_rowid() AS id")
   return Number(r[0]?.values[0]?.[0] ?? 0)
 }

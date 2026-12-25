@@ -13,7 +13,7 @@ interface Props {
 }
 
 /** 产物数据在父页面的持久化 key（按项目隔离） */
-const artifactKey = (projectId: string) => `atoms-artifact:${projectId}`
+const artifactKey = (projectId: string) => `jotbuild-artifact:${projectId}`
 
 function readArtifactStorage(projectId?: string): Record<string, string> {
   if (!projectId || typeof window === "undefined") return {}
@@ -62,10 +62,10 @@ export default function PreviewCanvas({ html, projectId, onRuntimeError, fixStat
     function onMessage(e: MessageEvent) {
       // 只接受当前预览 iframe 发来的错误，忽略「新窗口打开」等其他来源
       if (iframeRef.current && e.source !== iframeRef.current.contentWindow) return
-      const d = e.data as { __atomsPreview?: string; message?: string; area?: string; action?: string; key?: string; value?: string }
+      const d = e.data as { __jotbuildPreview?: string; message?: string; area?: string; action?: string; key?: string; value?: string }
       if (!d) return
       // 产物 localStorage 写入 → 持久化到父页面，刷新后回填
-      if (d.__atomsPreview === "storage" && d.area === "local" && projectRef.current) {
+      if (d.__jotbuildPreview === "storage" && d.area === "local" && projectRef.current) {
         const pid = projectRef.current
         const data = readArtifactStorage(pid)
         if (d.action === "set" && d.key) data[d.key] = String(d.value ?? "")
@@ -74,7 +74,7 @@ export default function PreviewCanvas({ html, projectId, onRuntimeError, fixStat
         writeArtifactStorage(pid, data)
         return
       }
-      if (d.__atomsPreview !== "error" || !d.message) return
+      if (d.__jotbuildPreview !== "error" || !d.message) return
       errorBuf.current.push(d.message)
       if (timer.current) clearTimeout(timer.current)
       // 收到错误后等 2s 聚合，避免连环报错触发多次修复
@@ -141,7 +141,7 @@ export default function PreviewCanvas({ html, projectId, onRuntimeError, fixStat
           </button>
         </div>
         <span className="text-xs text-zinc-600">
-          {fixStatus === "fixing" && <span className="atoms-pulse text-amber-400">⟳ 自动修复中…</span>}
+          {fixStatus === "fixing" && <span className="jotbuild-pulse text-amber-400">⟳ 自动修复中…</span>}
           {fixStatus === "failed" && <span className="text-red-400">修复未完全成功，可手动调整</span>}
         </span>
         <div className="ml-auto flex items-center gap-1 text-xs text-zinc-400">

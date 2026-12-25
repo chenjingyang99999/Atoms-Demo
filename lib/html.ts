@@ -156,7 +156,7 @@ function buildPrelude(seed: Record<string, string> | null, bridge: boolean): str
     }
     function sync(action, key, value){
       if (!BRIDGE) return;
-      try { parent.postMessage({ __atomsPreview: "storage", area: area, action: action, key: key, value: value }, "*"); } catch(e){}
+      try { parent.postMessage({ __jotbuildPreview: "storage", area: area, action: action, key: key, value: value }, "*"); } catch(e){}
     }
     var shim = {
       getItem: function(k){ return Object.prototype.hasOwnProperty.call(s,k) ? s[k] : null; },
@@ -168,11 +168,11 @@ function buildPrelude(seed: Record<string, string> | null, bridge: boolean): str
     Object.defineProperty(shim, "length", { get: function(){ return Object.keys(s).length; } });
     return shim;
   }
-  try { window.localStorage.setItem("__atoms_t","1"); window.localStorage.removeItem("__atoms_t"); }
+  try { window.localStorage.setItem("__jotbuild_t","1"); window.localStorage.removeItem("__jotbuild_t"); }
   catch(e){
     try { Object.defineProperty(window, "localStorage", { value: makeShim("local"), configurable: true }); } catch(e2){}
   }
-  try { window.sessionStorage.setItem("__atoms_s","1"); window.sessionStorage.removeItem("__atoms_s"); }
+  try { window.sessionStorage.setItem("__jotbuild_s","1"); window.sessionStorage.removeItem("__jotbuild_s"); }
   catch(e){
     try { Object.defineProperty(window, "sessionStorage", { value: makeShim("session"), configurable: true }); } catch(e2){}
   }
@@ -204,7 +204,7 @@ function buildPrelude(seed: Record<string, string> | null, bridge: boolean): str
       });
     }
   } catch(e){}
-  function post(msg){ try { parent.postMessage({ __atomsPreview: "error", message: String(msg) }, "*"); } catch(_){} }
+  function post(msg){ try { parent.postMessage({ __jotbuildPreview: "error", message: String(msg) }, "*"); } catch(_){} }
   window.onerror = function(m, src, l, c){ post(m + " (line " + l + ":" + c + ")"); };
   window.addEventListener("unhandledrejection", function(e){ post("unhandled rejection: " + ((e.reason && e.reason.message) || e.reason)); });
   var ce = console.error;
@@ -218,7 +218,7 @@ function buildPrelude(seed: Record<string, string> | null, bridge: boolean): str
  */
 export function injectMonitor(html: string, opts?: { seed?: Record<string, string> | null; bridge?: boolean }): string {
   if (!html) return html;
-  if (html.includes("__atomsPreview")) return html;
+  if (html.includes("__jotbuildPreview")) return html;
   const bridge = opts?.bridge === true || opts?.seed != null;
   const seed = opts?.seed ?? null;
   const prelude = buildPrelude(seed, bridge);

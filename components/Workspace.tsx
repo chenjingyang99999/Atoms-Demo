@@ -427,7 +427,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
           ))}
           {running && (
             <div className="flex items-center gap-2 text-xs text-zinc-500">
-              <span className="atoms-pulse h-1.5 w-1.5 rounded-full bg-indigo-400" />
+              <span className="jotbuild-pulse h-1.5 w-1.5 rounded-full bg-indigo-400" />
               智能体执行中…
             </div>
           )}

@@ -1,10 +1,10 @@
 /** 匿名身份（localStorage）+ 统一带 x-uid 头的 fetch 封装 */
 export function getUid(): string {
   if (typeof window === "undefined") return ""
-  let uid = localStorage.getItem("atoms-uid")
+  let uid = localStorage.getItem("jotbuild-uid")
   if (!uid) {
     uid = crypto.randomUUID()
-    localStorage.setItem("atoms-uid", uid)
+    localStorage.setItem("jotbuild-uid", uid)
   }
   return uid
 }
