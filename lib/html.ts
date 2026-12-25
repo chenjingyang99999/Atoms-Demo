@@ -138,19 +138,31 @@ export function auditHtml(html: string): HtmlAudit {
 
 /**
  * 注入产物 <head> 的前置脚本（必须在业务脚本之前执行）：
- * 1. localStorage 内存垫片：sandbox iframe（无 allow-same-origin）访问 localStorage 会抛
- *    SecurityError，垫片让产物内持久化逻辑在预览态正常工作；
+ * 1. localStorage 垫片：sandbox iframe（无 allow-same-origin）访问 localStorage 会抛
+ *    SecurityError，垫片提供可用实现；工作台场景下再通过 postMessage 与父页面同步，
+ *    由父页面按项目持久化，从而做到「刷新后数据仍在」，同时不放开 allow-same-origin；
  * 2. 运行时错误监控：window.onerror / unhandledrejection / console.error，
  *    postMessage 回父页面触发「自修复闭环」。
  */
-const PRELUDE = `<script>(function(){
-  function makeShim(){
+function buildPrelude(seed: Record<string, string> | null, bridge: boolean): string {
+  const seedJson = JSON.stringify(seed ?? {}).replace(/</g, "\\u003c")
+  return `<script>(function(){
+  var BRIDGE = ${bridge ? "true" : "false"};
+  var SEED = ${seedJson};
+  function makeShim(area){
     var s = {};
+    if (area === "local") {
+      for (var k in SEED) { if (Object.prototype.hasOwnProperty.call(SEED, k)) s[k] = SEED[k]; }
+    }
+    function sync(action, key, value){
+      if (!BRIDGE) return;
+      try { parent.postMessage({ __atomsPreview: "storage", area: area, action: action, key: key, value: value }, "*"); } catch(e){}
+    }
     var shim = {
       getItem: function(k){ return Object.prototype.hasOwnProperty.call(s,k) ? s[k] : null; },
-      setItem: function(k,v){ s[k] = String(v); },
-      removeItem: function(k){ delete s[k]; },
-      clear: function(){ s = {}; },
+      setItem: function(k,v){ s[k] = String(v); sync("set", k, String(v)); },
+      removeItem: function(k){ delete s[k]; sync("remove", k, null); },
+      clear: function(){ s = {}; sync("clear", null, null); },
       key: function(i){ var ks = Object.keys(s); return i < ks.length ? ks[i] : null; }
     };
     Object.defineProperty(shim, "length", { get: function(){ return Object.keys(s).length; } });
@@ -158,11 +170,11 @@ const PRELUDE = `<script>(function(){
   }
   try { window.localStorage.setItem("__atoms_t","1"); window.localStorage.removeItem("__atoms_t"); }
   catch(e){
-    try { Object.defineProperty(window, "localStorage", { value: makeShim(), configurable: true }); } catch(e2){}
+    try { Object.defineProperty(window, "localStorage", { value: makeShim("local"), configurable: true }); } catch(e2){}
   }
   try { window.sessionStorage.setItem("__atoms_s","1"); window.sessionStorage.removeItem("__atoms_s"); }
   catch(e){
-    try { Object.defineProperty(window, "sessionStorage", { value: makeShim(), configurable: true }); } catch(e2){}
+    try { Object.defineProperty(window, "sessionStorage", { value: makeShim("session"), configurable: true }); } catch(e2){}
   }
   // 沙箱 iframe 中访问 document.cookie 可能抛 SecurityError，提供内存垫片
   try { var _ = document.cookie; }
@@ -197,12 +209,20 @@ const PRELUDE = `<script>(function(){
   window.addEventListener("unhandledrejection", function(e){ post("unhandled rejection: " + ((e.reason && e.reason.message) || e.reason)); });
   var ce = console.error;
   console.error = function(){ post(Array.prototype.slice.call(arguments).map(String).join(" ")); ce.apply(console, arguments); };
-})();</script>`;
+})();</script>`
+}
 
-export function injectMonitor(html: string): string {
+/**
+ * @param opts.seed   产物 localStorage 的初始快照（父页面持久化的数据）
+ * @param opts.bridge 是否开启 storage 桥接（工作台开启；只读分享页不开启）
+ */
+export function injectMonitor(html: string, opts?: { seed?: Record<string, string> | null; bridge?: boolean }): string {
   if (!html) return html;
-  if (html.includes("__atomsPreview") || html.includes("__atoms_t")) return html;
-  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => m + PRELUDE);
-  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => m + PRELUDE);
-  return PRELUDE + html;
+  if (html.includes("__atomsPreview")) return html;
+  const bridge = opts?.bridge === true || opts?.seed != null;
+  const seed = opts?.seed ?? null;
+  const prelude = buildPrelude(seed, bridge);
+  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => m + prelude);
+  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => m + prelude);
+  return prelude + html;
 }

@@ -289,6 +289,13 @@ export async function POST(req: Request) {
           if (!runtime.ok) summary.push(runtime.problems.map((p) => p.message).join("；").slice(0, 100))
           if (audit.issues.length) summary.push(`静态提示：${audit.issues.join("；").slice(0, 80)}`)
           runtimeReport = runtime
+          // —— 验收闸门：静态审计或服务端沙箱运行验收未通过，拒绝保存错误产物 ——
+          const gateIssues = [...audit.issues, ...runtime.problems.map((p) => p.message)]
+          if (gateIssues.length) {
+            throw new Error(
+              `产物未通过服务端验收（${gateIssues.length} 项问题），已拒绝保存：${gateIssues.slice(0, 3).join("；")}`,
+            )
+          }
           return { detail: summary.join("；"), tokens: repairTokens }
         })
 

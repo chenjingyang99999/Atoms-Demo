@@ -5,35 +5,76 @@ import { injectMonitor } from "@/lib/html"
 
 interface Props {
   html: string
+  /** 当前项目 ID：用于把产物里的 localStorage 持久化到父页面（刷新后仍在） */
+  projectId?: string
   /** 预览运行时捕获到错误（已去抖合并）时触发，由父组件决定是否走自修复 */
   onRuntimeError?: (error: string) => void
   fixStatus?: "idle" | "fixing" | "failed"
 }
 
+/** 产物数据在父页面的持久化 key（按项目隔离） */
+const artifactKey = (projectId: string) => `atoms-artifact:${projectId}`
+
+function readArtifactStorage(projectId?: string): Record<string, string> {
+  if (!projectId || typeof window === "undefined") return {}
+  try {
+    const raw = window.localStorage.getItem(artifactKey(projectId))
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeArtifactStorage(projectId: string, data: Record<string, string>) {
+  try {
+    window.localStorage.setItem(artifactKey(projectId), JSON.stringify(data))
+  } catch {
+    /* 容量或隐私模式受限时忽略 */
+  }
+}
+
 /** 右栏沙箱预览画布：sandbox iframe(srcdoc) + 运行时错误监控 + 代码/预览切换 */
-export default function PreviewCanvas({ html, onRuntimeError, fixStatus }: Props) {
+export default function PreviewCanvas({ html, projectId, onRuntimeError, fixStatus }: Props) {
   const [view, setView] = useState<"preview" | "code">("preview")
   const [refreshKey, setRefreshKey] = useState(0)
   const [refreshing, setRefreshing] = useState(false)
+  const [seed, setSeed] = useState<Record<string, string>>(() => readArtifactStorage(projectId))
   const refreshingRef = useRef(false)
   const openWinAt = useRef(0)
   const errorBuf = useRef<string[]>([])
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
+  const projectRef = useRef(projectId)
   // 用 ref 持有最新回调：避免 onRuntimeError 变化导致监听器反复重建、把待聚合的错误计时器清掉
   const onErrorRef = useRef(onRuntimeError)
   useEffect(() => {
     onErrorRef.current = onRuntimeError
   }, [onRuntimeError])
 
-  const sandboxed = useMemo(() => injectMonitor(html), [html])
+  useEffect(() => {
+    projectRef.current = projectId
+    setSeed(readArtifactStorage(projectId))
+  }, [projectId])
+
+  const sandboxed = useMemo(() => injectMonitor(html, { seed, bridge: !!projectId }), [html, seed, projectId])
 
   useEffect(() => {
     function onMessage(e: MessageEvent) {
       // 只接受当前预览 iframe 发来的错误，忽略「新窗口打开」等其他来源
       if (iframeRef.current && e.source !== iframeRef.current.contentWindow) return
-      const d = e.data as { __atomsPreview?: string; message?: string }
-      if (!d || d.__atomsPreview !== "error" || !d.message) return
+      const d = e.data as { __atomsPreview?: string; message?: string; area?: string; action?: string; key?: string; value?: string }
+      if (!d) return
+      // 产物 localStorage 写入 → 持久化到父页面，刷新后回填
+      if (d.__atomsPreview === "storage" && d.area === "local" && projectRef.current) {
+        const pid = projectRef.current
+        const data = readArtifactStorage(pid)
+        if (d.action === "set" && d.key) data[d.key] = String(d.value ?? "")
+        else if (d.action === "remove" && d.key) delete data[d.key]
+        else if (d.action === "clear") for (const k of Object.keys(data)) delete data[k]
+        writeArtifactStorage(pid, data)
+        return
+      }
+      if (d.__atomsPreview !== "error" || !d.message) return
       errorBuf.current.push(d.message)
       if (timer.current) clearTimeout(timer.current)
       // 收到错误后等 2s 聚合，避免连环报错触发多次修复
@@ -63,6 +104,8 @@ export default function PreviewCanvas({ html, onRuntimeError, fixStatus }: Props
   function refreshPreview() {
     if (refreshingRef.current) return
     refreshingRef.current = true
+    // 重新从父页面读取一次产物数据快照，确保刷新后看到的是最新持久化内容
+    setSeed(readArtifactStorage(projectRef.current))
     setRefreshKey((k) => k + 1)
     setRefreshing(true)
     setTimeout(() => {

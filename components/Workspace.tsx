@@ -488,7 +488,7 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
 
       {/* 右栏：沙箱预览画布 */}
       <main className="relative flex-1">
-        <PreviewCanvas html={html} onRuntimeError={onRuntimeError} fixStatus={fixStatus} />
+        <PreviewCanvas html={html} projectId={projectId} onRuntimeError={onRuntimeError} fixStatus={fixStatus} />
       </main>
 
       <Toast toast={toast} />

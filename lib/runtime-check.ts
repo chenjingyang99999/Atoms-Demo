@@ -1,9 +1,15 @@
 import { JSDOM, VirtualConsole } from "jsdom"
+import vm from "node:vm"
 
 /**
- * 服务端运行时验收：在隔离的 DOM 沙箱（jsdom）里真实执行产物的内联脚本，
- * 采集脚本异常与 console.error，并对主要交互控件做点击冒烟，用运行结果而非静态规则判定产物是否可用。
- * 沙箱不加载任何外部资源，也不访问真实网络，产物在沙箱中的行为与浏览器保持一致。
+ * 服务端运行时验收：为每个任务创建独立的 DOM 沙箱（jsdom + 独立 V8 context），
+ * 真实执行产物的内联脚本、采集异常，并对主要交互控件做点击冒烟。
+ *
+ * 隔离与超时纪律：
+ * - 每个任务一个 JSDOM 实例 + 一个独立 vm context，互不共享全局对象；
+ * - 产物脚本经 vm.runInContext 执行并带硬超时，同步死循环会被 vm 强制打断（不像普通 setTimeout 只能等）；
+ * - 不加载任何外部资源、不访问网络；
+ * - 所有交互事件同样在 vm 内派发，避免事件回调里的死循环拖住进程。
  */
 
 export interface RuntimeProblem {
@@ -36,6 +42,7 @@ const IGNORED_PATTERNS = [
 ]
 
 const tick = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+const CLEAN = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, 180)
 
 /** Canvas 上下文桩：让绘图类脚本可以完整执行，避免因沙箱无渲染能力而误判为错误 */
 function canvasContextStub(): unknown {
@@ -61,15 +68,28 @@ function canvasContextStub(): unknown {
   )
 }
 
-const CLEAN = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, 180)
+/** 取出产物里的内联脚本（跳过外链与数据块脚本） */
+function extractInlineScripts(html: string): string[] {
+  const out: string[] = []
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi
+  for (const m of html.matchAll(re)) {
+    const attrs = m[1] || ""
+    if (/\bsrc\s*=/i.test(attrs)) continue
+    if (/\btype\s*=\s*["']?(application\/(?:json|ld\+json)|text\/(?:template|plain))/i.test(attrs)) continue
+    const code = m[2] || ""
+    if (code.trim()) out.push(code)
+  }
+  return out
+}
 
 /**
  * 在服务端隔离沙箱中运行 HTML 并验收。
- * timeoutMs 内未完成会判定超时，避免死循环拖垮函数。
+ * timeoutMs 为整体兜底；单段脚本有独立的硬超时，可打断同步死循环。
  */
 export async function runHtmlInSandbox(html: string, opts?: { timeoutMs?: number }): Promise<RuntimeReport> {
   const startedAt = Date.now()
   const timeoutMs = opts?.timeoutMs ?? 8000
+  const scriptTimeoutMs = Math.min(2000, Math.floor(timeoutMs / 3))
   const problems: RuntimeProblem[] = []
   const checks: InteractionCheck[] = []
   const domRef: { current: JSDOM | null } = { current: null }
@@ -85,12 +105,28 @@ export async function runHtmlInSandbox(html: string, opts?: { timeoutMs?: number
     problems.push({ kind: "console-error", message: CLEAN(args.map(String).join(" ")) })
   })
 
-  const scriptText = (html.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) || []).join("\n")
+  const scriptText = extractInlineScripts(html).join("\n")
   const usesPopup = /(?<![.\w])alert\s*\(|confirm\s*\(|prompt\s*\(/.test(scriptText)
 
+  const runInCtx = (ctx: vm.Context, code: string, timeout: number, label: string) => {
+    try {
+      vm.runInContext(code, ctx, { timeout, filename: `${label}.js` })
+      return true
+    } catch (e) {
+      const err = e as Error
+      if (err && /Script execution timed out/i.test(err.message)) {
+        problems.push({ kind: "script-error", message: `${label} 执行超时（>${timeout}ms），疑似死循环或阻塞式逻辑` })
+      } else {
+        problems.push({ kind: "script-error", message: CLEAN(err?.message || String(e)) })
+      }
+      return false
+    }
+  }
+
   const run = async () => {
+    // 关键：outside-only + 手动在独立 vm context 中执行脚本，才能真正打断同步死循环
     const dom = new JSDOM(html, {
-      runScripts: "dangerously",
+      runScripts: "outside-only",
       pretendToBeVisual: true,
       virtualConsole: vc,
       url: "https://sandbox.local/",
@@ -118,6 +154,21 @@ export async function runHtmlInSandbox(html: string, opts?: { timeoutMs?: number
             })) as never
           }
           window.HTMLMediaElement.prototype.play = (() => Promise.resolve()) as never
+          // jsdom 未实现的观察者接口：提供空实现，避免把「沙箱能力缺失」误判为产物错误
+          const OBS = class {
+            observe() {}
+            unobserve() {}
+            disconnect() {}
+            takeRecords() {
+              return []
+            }
+          }
+          if (!(window as unknown as { IntersectionObserver?: unknown }).IntersectionObserver) {
+            ;(window as unknown as { IntersectionObserver: unknown }).IntersectionObserver = OBS
+          }
+          if (!(window as unknown as { ResizeObserver?: unknown }).ResizeObserver) {
+            ;(window as unknown as { ResizeObserver: unknown }).ResizeObserver = OBS
+          }
         } catch {
           /* 忽略 */
         }
@@ -125,7 +176,28 @@ export async function runHtmlInSandbox(html: string, opts?: { timeoutMs?: number
     })
 
     domRef.current = dom
-    await tick(150)
+    const ctx = dom.getInternalVMContext()
+    await tick(30)
+
+    // —— 在独立 context 中逐段执行产物脚本（硬超时可打断死循环）——
+    const scripts = extractInlineScripts(html)
+    for (let i = 0; i < scripts.length; i++) {
+      if (problems.length > 6) break
+      runInCtx(ctx, scripts[i], scriptTimeoutMs, `artifact-script-${i + 1}`)
+    }
+
+    // 触发 DOMContentLoaded / load，让「文档就绪后再初始化」的代码真正跑起来
+    runInCtx(
+      ctx,
+      `(function(){
+        try { document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true })); } catch (e) {}
+        try { window.dispatchEvent(new Event("load")); } catch (e) {}
+      })()`,
+      800,
+      "dom-ready",
+    )
+    await tick(120)
+
     const doc = dom.window.document
     const hasCanvas = doc.querySelectorAll("canvas").length > 0
     const snap = () => doc.body?.innerHTML ?? ""
@@ -174,8 +246,18 @@ export async function runHtmlInSandbox(html: string, opts?: { timeoutMs?: number
       const input = textInputs[0]
       const fill = input.tagName.toLowerCase() === "textarea" ? "运行时验收：完成一次真实操作" : "运行时验收"
       input.value = fill
-      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }))
-      input.dispatchEvent(new dom.window.Event("change", { bubbles: true }))
+      input.setAttribute("data-atoms-probe-input", "1")
+      runInCtx(
+        ctx,
+        `(function(){
+          var el = document.querySelector('[data-atoms-probe-input]');
+          if (!el) return;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`,
+        800,
+        "fill-input",
+      )
     }
 
     const preferred = buttons.find((b) =>
@@ -187,9 +269,19 @@ export async function runHtmlInSandbox(html: string, opts?: { timeoutMs?: number
       return
     }
     const before = snap()
-    target.click()
-    await tick(200)
-    assertChanged(labelOf(target), snap() !== before)
+    target.setAttribute("data-atoms-probe-btn", "1")
+    const clicked = runInCtx(
+      ctx,
+      `(function(){
+        var el = document.querySelector('[data-atoms-probe-btn]');
+        if (el) el.click();
+      })()`,
+      Math.max(1000, scriptTimeoutMs),
+      "click-probe",
+    )
+    await tick(180)
+    // 点击本身超时说明回调里有死循环，已记为 script-error，不再重复判交互失败
+    if (clicked) assertChanged(labelOf(target), snap() !== before)
   }
 
   await Promise.race([
@@ -213,8 +305,8 @@ export async function runHtmlInSandbox(html: string, opts?: { timeoutMs?: number
   const ok = problems.length === 0
   const passed = checks.filter((c) => c.ok).length
   const summary = ok
-    ? `运行时验收通过：无脚本异常，交互冒烟 ${passed}/${checks.length} 项生效`
-    : `运行时验收发现 ${problems.length} 个问题：${problems.map((p) => p.message).join("；").slice(0, 200)}`
+    ? `沙箱运行验收通过：无脚本异常，交互冒烟 ${passed}/${checks.length} 项生效（${ms}ms）`
+    : `沙箱验收发现 ${problems.length} 个问题：${problems.map((p) => p.message).join("；").slice(0, 200)}`
 
   return { ok, problems, checks, ms, summary }
 }
