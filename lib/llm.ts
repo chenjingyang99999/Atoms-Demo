@@ -13,12 +13,14 @@ type ChatParams = OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming
  */
 export async function chatCompletion(llm: ResolvedLLM, body: ChatParams, signal?: AbortSignal) {
   const opts = signal ? { signal } : undefined;
+  // 合并内置模型配置的厂商附加参数（如关闭思考模式）
+  const requestBody = { ...body, ...(llm.extraBody ?? {}) } as ChatParams;
   try {
-    return await llm.client.chat.completions.create(body, opts);
+    return await llm.client.chat.completions.create(requestBody, opts);
   } catch (err) {
     if (signal?.aborted) throw err;
     const msg = err instanceof Error ? err.message : String(err);
-    const next: ChatParams = { ...body };
+    const next = { ...requestBody } as ChatParams & Record<string, unknown>;
     let changed = false;
     if (next.max_tokens !== undefined && /max_tokens|max_completion_tokens/i.test(msg)) {
       next.max_completion_tokens = next.max_tokens;
@@ -32,6 +34,16 @@ export async function chatCompletion(llm: ResolvedLLM, body: ChatParams, signal?
     if (next.response_format && /response_format|json_object/i.test(msg)) {
       delete next.response_format;
       changed = true;
+    }
+    // 该模型/厂商不支持附加参数（如 thinking）时去掉后重试一次
+    const extraKeys = Object.keys(llm.extraBody ?? {});
+    if (extraKeys.length && /thinking|unrecognized request argument|unknown (field|parameter)|extra fields|unsupported/i.test(msg)) {
+      for (const k of extraKeys) {
+        if (k in next) {
+          delete next[k];
+          changed = true;
+        }
+      }
     }
     if (!changed) throw err;
     return await llm.client.chat.completions.create(next, opts);

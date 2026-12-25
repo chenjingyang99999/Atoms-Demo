@@ -26,6 +26,8 @@ export interface ResolvedLLM {
   apiKey: string;
   maxTokens: number;
   client: OpenAI;
+  /** 附加到对话请求体的厂商参数（如 { thinking: { type: "disabled" } }），内置模型可在 jotbuild.models.json 中配置 */
+  extraBody?: Record<string, unknown>;
 }
 
 export type LLMResolution =

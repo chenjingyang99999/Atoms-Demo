@@ -204,6 +204,19 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
         const reader = res.body!.getReader()
         const decoder = new TextDecoder()
         let buf = ""
+        let sawResult = false
+        let sawError = false
+        const processLine = (line: string) => {
+          if (!line.trim()) return
+          try {
+            const ev = JSON.parse(line) as Record<string, unknown>
+            if (ev.type === "result") sawResult = true
+            if (ev.type === "error") sawError = true
+            handleEvent(ev)
+          } catch {
+            /* 跳过坏行 */
+          }
+        }
         for (;;) {
           if (ac.signal.aborted) break
           const { done, value } = await reader.read()
@@ -211,14 +224,26 @@ export default function Workspace({ projectId, autoPrompt }: Props) {
           buf += decoder.decode(value, { stream: true })
           const lines = buf.split("\n")
           buf = lines.pop() ?? ""
-          for (const line of lines) {
-            if (!line.trim()) continue
-            try {
-              handleEvent(JSON.parse(line))
-            } catch {
-              /* 跳过坏行 */
-            }
-          }
+          for (const line of lines) processLine(line)
+        }
+        if (buf.trim()) processLine(buf)
+        // 流结束但既没有结果也没有错误：说明连接被服务端/平台中断（如函数超时）
+        if (!ac.signal.aborted && !sawResult && !sawError) {
+          setSteps((prev) =>
+            prev.map((s) => (s.status === "running" ? { ...s, status: "failed", detail: "连接中断（服务端超时或模型响应过慢）" } : s)),
+          )
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: -Date.now(),
+              projectId,
+              role: "error",
+              content: "生成中断：服务端连接被中断（通常是模型响应过慢导致超时）。本次没有保存产物，请重试；也可以改用更快的模型（如 Flash）后重新发送。",
+              meta: null,
+              createdAt: Date.now(),
+            },
+          ])
+          notify("生成中断：服务端超时或连接断开，请重试", "error")
         }
       } catch (e) {
         // 主动停止已在 abort 事件里收尾，这里不再重复提示

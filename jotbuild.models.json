@@ -15,8 +15,9 @@
       "model": "deepseek-v4-pro",
       "label": "DeepSeek Pro",
       "badge": "Pro",
-      "description": "旗舰推理模型，复杂交互、多轮改稿与验收更稳",
-      "dailyLimit": 10
+      "description": "旗舰模型，复杂交互、多轮改稿与验收更稳",
+      "dailyLimit": 10,
+      "extraBody": { "thinking": { "type": "disabled" } }
     },
     {
       "provider": "deepseek",
@@ -24,7 +25,8 @@
       "label": "DeepSeek Flash",
       "badge": "Flash",
       "description": "响应更快，适合日常页面与轻量工具",
-      "dailyLimit": 30
+      "dailyLimit": 30,
+      "extraBody": { "thinking": { "type": "disabled" } }
     }
   ],
   "sync": {

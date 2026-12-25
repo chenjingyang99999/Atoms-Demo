@@ -121,6 +121,7 @@ pnpm dev
 - **密钥仍然只在环境变量**：`apiKeyEnv` 指定从哪些环境变量读 Key（默认已配好 `LLM_API_KEY` / `DEEPSEEK_API_KEY`）；想接第二个厂商，只需加一段 provider + 对应的 `XXX_API_KEY` 环境变量 + `builtinModels` 条目，不需要改代码；
 - **自动同步厂商模型更新**：`autoDiscover: true` 的厂商会按 `ttlSeconds`（默认 10 分钟）拉取 `/models` 接口，新上线的模型自动补进内置列表，已下线的自动发现模型自动消失；显式写在 `builtinModels` 里的模型始终保留；设置页有「⟳ 同步厂商最新模型」可手动立即刷新；
 - **按模型独立限额**：每个内置模型有独立的每日次数上限（`dailyLimit`，不填则用 `DAILY_LIMIT`），按「匿名身份 + 自然日 + 模型」分开计数；用户自配模型不占站长额度；
+- **关闭思考模式**：DeepSeek Pro / Flash 默认开启思考，代码生成时会额外消耗大量推理 token 导致明显变慢、甚至超过线上函数时限，配置里用 `extraBody: { "thinking": { "type": "disabled" } }` 关闭（实测 Flash 生成 18s、Pro 53s）；若所用模型不支持该参数，会自动去掉后重试一次；
 - 若配置里没有任何可用 Key，会回退到旧的环境变量自动识别（`LLM_API_KEY` / `DEEPSEEK_API_KEY`，单模型）。
 
 **二、自定义模型（BYOK，按服务商凭证管理，一个 Key 可启用多个模型）**
@@ -171,7 +172,7 @@ pnpm dev
 pnpm build && pnpm start
 ```
 
-线上运行在 EdgeOne Pages（Node 22 运行时，`/api/generate` 显式声明 `runtime = "nodejs"`），配置内置模型 Key（`LLM_API_KEY` / `DEEPSEEK_API_KEY`）以及 `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`；不配 Key 时访客也能通过「模型设置」用自己的 Key 生成。`jsdom` 随函数一起打包，用于服务端沙箱运行验收。
+线上运行在 EdgeOne Pages（Node 22 运行时，`/api/generate` 显式声明 `runtime = "nodejs"`），配置内置模型 Key（`LLM_API_KEY` / `DEEPSEEK_API_KEY`）以及 `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`；不配 Key 时访客也能通过「模型设置」用自己的 Key 生成。`jsdom` 随函数一起打包，用于服务端沙箱运行验收。[edgeone.json](edgeone.json) 已把云端函数超时设为 `cloudFunctions.maxDuration = 300` 秒；前端在流被中断（无 result/error）时会明确报错并标记步骤失败，不会再一直停在“编写代码”。
 
 Supabase 首次使用需在 SQL Editor 执行 [supabase/schema.sql](supabase/schema.sql) 建表。
 

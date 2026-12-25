@@ -20,6 +20,8 @@ interface ProviderConfig {
   autoDiscover?: boolean;
   include?: string;
   exclude?: string;
+  /** 该厂商所有内置模型默认附加的请求体参数（如关闭思考模式） */
+  extraBody?: Record<string, unknown>;
 }
 
 interface BuiltinEntryConfig {
@@ -29,6 +31,8 @@ interface BuiltinEntryConfig {
   badge?: string;
   description?: string;
   dailyLimit?: number;
+  /** 附加到对话请求体的厂商参数（如 { thinking: { type: "disabled" } }） */
+  extraBody?: Record<string, unknown>;
 }
 
 interface ModelsConfig {
@@ -70,6 +74,7 @@ interface InternalEntry {
   apiKey: string;
   baseURL: string;
   maxTokens: number;
+  extraBody?: Record<string, unknown>;
 }
 
 let internalMap = new Map<string, InternalEntry>();
@@ -180,6 +185,7 @@ async function buildBuiltinList(refresh: boolean): Promise<BuiltinListResult> {
     const providerName = labelOf(providerId, pCfg);
     const model = cfgEntry.model.trim();
     if (!model) continue;
+    const extraBody = { ...(pCfg?.extraBody ?? {}), ...(cfgEntry.extraBody ?? {}) };
     push(
       {
         id: `${providerId}:${model}`,
@@ -192,7 +198,12 @@ async function buildBuiltinList(refresh: boolean): Promise<BuiltinListResult> {
         dailyLimit: Number(cfgEntry.dailyLimit) > 0 ? Number(cfgEntry.dailyLimit) : envDailyLimit(),
         source: "config",
       },
-      { apiKey: key, baseURL, maxTokens: envMaxTokens() },
+      {
+        apiKey: key,
+        baseURL,
+        maxTokens: envMaxTokens(),
+        extraBody: Object.keys(extraBody).length ? extraBody : undefined,
+      },
     );
   }
 
@@ -209,6 +220,7 @@ async function buildBuiltinList(refresh: boolean): Promise<BuiltinListResult> {
       const include = pCfg.include ? new RegExp(pCfg.include, "i") : null;
       const exclude = pCfg.exclude ? new RegExp(pCfg.exclude, "i") : null;
       const providerName = labelOf(providerId, pCfg);
+      const providerExtra = pCfg?.extraBody ?? {};
       for (const id of ids) {
         if (NON_CHAT_MODEL.test(id)) continue;
         if (include && !include.test(id)) continue;
@@ -225,7 +237,12 @@ async function buildBuiltinList(refresh: boolean): Promise<BuiltinListResult> {
             dailyLimit: envDailyLimit(),
             source: "auto",
           },
-          { apiKey: key, baseURL, maxTokens: envMaxTokens() },
+          {
+            apiKey: key,
+            baseURL,
+            maxTokens: envMaxTokens(),
+            extraBody: Object.keys(providerExtra).length ? providerExtra : undefined,
+          },
         );
       }
     }),
@@ -320,6 +337,7 @@ export async function resolveBuiltinLLM(modelId?: string): Promise<BuiltinResolu
       baseURL: meta.baseURL,
       apiKey: meta.apiKey,
       maxTokens: meta.maxTokens,
+      extraBody: meta.extraBody,
       client: createLLMClient(meta.apiKey, meta.baseURL),
     },
   };
