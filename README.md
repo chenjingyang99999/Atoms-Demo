@@ -107,12 +107,11 @@ pnpm dev
       "baseURL": "https://api.deepseek.com/v1",
       "autoDiscover": true,
       "include": "^deepseek-",
-      "exclude": "(embed|rerank|whisper|tts|audio|image)"
+      "exclude": "(embed|rerank|whisper|tts|audio|image|pro$)"
     }
   },
   "builtinModels": [
-    { "provider": "deepseek", "model": "deepseek-flash", "label": "DeepSeek Flash", "badge": "Flash", "description": "默认推荐 · 响应快…", "dailyLimit": 30, "extraBody": { "thinking": { "type": "disabled" } } },
-    { "provider": "deepseek", "model": "deepseek-v4-pro", "label": "DeepSeek Pro", "badge": "Pro", "description": "推理模型（已关闭思考）；复杂长输出可选，耗时较长", "dailyLimit": 10, "extraBody": { "thinking": { "type": "disabled" } } }
+    { "provider": "deepseek", "model": "deepseek-flash", "label": "DeepSeek Flash", "badge": "Flash", "description": "响应快，日常页面、工具与改稿质量稳定（默认内置模型）", "dailyLimit": 30, "extraBody": { "thinking": { "type": "disabled" } } }
   ],
   "sync": { "ttlSeconds": 600 }
 }
@@ -121,15 +120,15 @@ pnpm dev
 - **密钥仍然只在环境变量**：`apiKeyEnv` 指定从哪些环境变量读 Key（默认已配好 `LLM_API_KEY` / `DEEPSEEK_API_KEY`）；想接第二个厂商，只需加一段 provider + 对应的 `XXX_API_KEY` 环境变量 + `builtinModels` 条目，不需要改代码；
 - **自动同步厂商模型更新**：`autoDiscover: true` 的厂商会按 `ttlSeconds`（默认 10 分钟）拉取 `/models` 接口，新上线的模型自动补进内置列表，已下线的自动发现模型自动消失；显式写在 `builtinModels` 里的模型始终保留；设置页有「⟳ 同步厂商最新模型」可手动立即刷新；
 - **按模型独立限额**：每个内置模型有独立的每日次数上限（`dailyLimit`，不填则用 `DAILY_LIMIT`），按「匿名身份 + 自然日 + 模型」分开计数；用户自配模型不占站长额度；
-- **默认模型 = `builtinModels` 列表第一个**（当前为 DeepSeek Flash）：同一条落地页需求实测，Flash 27s 产出 20KB、8 个交互控件；Pro 关闭思考后反而要 70s、交互控件只有 6 个，因此默认推荐 Flash，Pro 仅作为长输出备选保留；
-- **关闭思考模式**：DeepSeek Pro / Flash 默认开启思考，代码生成时会额外消耗大量推理 token 导致明显变慢（落地页 Pro 开思考实测 5.2 分钟，线上函数无法承受；Pro 关思考 70s、Flash 27s），配置里用 `extraBody: { "thinking": { "type": "disabled" } }` 关闭；若所用模型不支持该参数，会自动去掉后重试一次；
+- **内置只有 DeepSeek Flash**：同题落地页实测 Flash 27s 产出 20KB、8 个交互控件；Pro 开思考耗时 5.2 分钟（线上函数无法承受），关思考也要 70s 且交互更少，性价比差，因此已从内置列表移除，并通过 `exclude` 里的 `pro$` 防止自动同步把 Pro 重新带回列表；用户如想用 Pro 仍可在「自定义模型」里填自己的 Key 手动添加；
+- **关闭思考模式**：DeepSeek Flash 默认开启思考，代码生成时会额外消耗推理 token 导致明显变慢，配置里用 `extraBody: { "thinking": { "type": "disabled" } }` 关闭；若所用模型不支持该参数，会自动去掉后重试一次；
 - 若配置里没有任何可用 Key，会回退到旧的环境变量自动识别（`LLM_API_KEY` / `DEEPSEEK_API_KEY`，单模型）。
 
 **二、自定义模型（BYOK，按服务商凭证管理，一个 Key 可启用多个模型）**
 
 在首页右上角或对话页输入框上方点「⚙ 模型设置」→「自定义模型」标签页：
 
-- 添加模型服务商：选厂商（或自动识别）、填 API Key（可选 Base URL / 名称），点「自动识别」获取该厂商可用模型列表，勾选要启用的模型（如 DeepSeek 的 Pro 和 Flash 可以同时勾选）；也支持手动填写模型名；
+- 添加模型服务商：选厂商（或自动识别）、填 API Key（可选 Base URL / 名称），点「自动识别」获取该厂商可用模型列表，勾选要启用的模型（一个 Key 下可同时勾选多个模型）；也支持手动填写模型名；
 - 每个服务商卡片可：逐个勾选启用/停用模型、删除模型、「⟳ 刷新模型」把厂商新增的模型合并进来（新模型默认未启用，由你勾选）、手动添加模型、删除整个服务商；
 - 支持「仅本次会话」（存 sessionStorage，关闭标签页即清除 Key）；
 - 保存后即可在模型选择器（首页输入框旁 / 对话页输入框上方）分组切换：**内置模型** 与 **我的模型**。
@@ -182,7 +181,7 @@ Supabase 首次使用需在 SQL Editor 执行 [supabase/schema.sql](supabase/sch
 - **内置模型的 Key 只在服务端**：存于服务端环境变量，通过 Route Handler 调用，已验证构建产物中不含 Key，前端只看到模型名称、标签与限额。
 - **用户自配模型的 Key 只在用户浏览器**：不上传数据库、不写日志、不回显；仅在请求期间经 HTTPS 临时传递给服务端内存使用；详见上文「Key 安全模型（BYOK）」。
 - **预览隔离**：产物在 `sandbox` iframe 中渲染，与主应用隔离。
-- **成本闸门**：仅对内置模型按「匿名身份 + 自然日 + 模型」分别计数（如 Flash 30 次/天、Pro 10 次/天），用户自配 Key 不占站长额度。
+- **成本闸门**：仅对内置模型按「匿名身份 + 自然日 + 模型」分别计数（如 Flash 30 次/天），用户自配 Key 不占站长额度。
 - **诚实报错**：未配置任何可用模型时返回明确的 503 并提示去「模型设置」配置，而不是渲染假页面冒充生成结果。
 
 ## 已知限制

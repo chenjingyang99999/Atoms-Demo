@@ -6,7 +6,7 @@
       "baseURL": "https://api.deepseek.com/v1",
       "autoDiscover": true,
       "include": "^deepseek-",
-      "exclude": "(embed|rerank|whisper|tts|audio|image)"
+      "exclude": "(embed|rerank|whisper|tts|audio|image|pro$)"
     }
   },
   "builtinModels": [
@@ -15,17 +15,8 @@
       "model": "deepseek-flash",
       "label": "DeepSeek Flash",
       "badge": "Flash",
-      "description": "默认推荐 · 响应快，日常页面、工具与改稿质量稳定",
+      "description": "响应快，日常页面、工具与改稿质量稳定（默认内置模型）",
       "dailyLimit": 30,
-      "extraBody": { "thinking": { "type": "disabled" } }
-    },
-    {
-      "provider": "deepseek",
-      "model": "deepseek-v4-pro",
-      "label": "DeepSeek Pro",
-      "badge": "Pro",
-      "description": "推理模型（为保证网页端速度已关闭思考）；复杂长输出改造可选，耗时较长",
-      "dailyLimit": 10,
       "extraBody": { "thinking": { "type": "disabled" } }
     }
   ],
