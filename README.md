@@ -111,8 +111,8 @@ pnpm dev
     }
   },
   "builtinModels": [
-    { "provider": "deepseek", "model": "deepseek-v4-pro", "label": "DeepSeek Pro", "badge": "Pro", "description": "旗舰推理模型…", "dailyLimit": 10 },
-    { "provider": "deepseek", "model": "deepseek-flash", "label": "DeepSeek Flash", "badge": "Flash", "description": "响应更快…", "dailyLimit": 30 }
+    { "provider": "deepseek", "model": "deepseek-flash", "label": "DeepSeek Flash", "badge": "Flash", "description": "默认推荐 · 响应快…", "dailyLimit": 30, "extraBody": { "thinking": { "type": "disabled" } } },
+    { "provider": "deepseek", "model": "deepseek-v4-pro", "label": "DeepSeek Pro", "badge": "Pro", "description": "推理模型（已关闭思考）；复杂长输出可选，耗时较长", "dailyLimit": 10, "extraBody": { "thinking": { "type": "disabled" } } }
   ],
   "sync": { "ttlSeconds": 600 }
 }
@@ -121,7 +121,8 @@ pnpm dev
 - **密钥仍然只在环境变量**：`apiKeyEnv` 指定从哪些环境变量读 Key（默认已配好 `LLM_API_KEY` / `DEEPSEEK_API_KEY`）；想接第二个厂商，只需加一段 provider + 对应的 `XXX_API_KEY` 环境变量 + `builtinModels` 条目，不需要改代码；
 - **自动同步厂商模型更新**：`autoDiscover: true` 的厂商会按 `ttlSeconds`（默认 10 分钟）拉取 `/models` 接口，新上线的模型自动补进内置列表，已下线的自动发现模型自动消失；显式写在 `builtinModels` 里的模型始终保留；设置页有「⟳ 同步厂商最新模型」可手动立即刷新；
 - **按模型独立限额**：每个内置模型有独立的每日次数上限（`dailyLimit`，不填则用 `DAILY_LIMIT`），按「匿名身份 + 自然日 + 模型」分开计数；用户自配模型不占站长额度；
-- **关闭思考模式**：DeepSeek Pro / Flash 默认开启思考，代码生成时会额外消耗大量推理 token 导致明显变慢、甚至超过线上函数时限，配置里用 `extraBody: { "thinking": { "type": "disabled" } }` 关闭（实测 Flash 生成 18s、Pro 53s）；若所用模型不支持该参数，会自动去掉后重试一次；
+- **默认模型 = `builtinModels` 列表第一个**（当前为 DeepSeek Flash）：同一条落地页需求实测，Flash 27s 产出 20KB、8 个交互控件；Pro 关闭思考后反而要 70s、交互控件只有 6 个，因此默认推荐 Flash，Pro 仅作为长输出备选保留；
+- **关闭思考模式**：DeepSeek Pro / Flash 默认开启思考，代码生成时会额外消耗大量推理 token 导致明显变慢（落地页 Pro 开思考实测 5.2 分钟，线上函数无法承受；Pro 关思考 70s、Flash 27s），配置里用 `extraBody: { "thinking": { "type": "disabled" } }` 关闭；若所用模型不支持该参数，会自动去掉后重试一次；
 - 若配置里没有任何可用 Key，会回退到旧的环境变量自动识别（`LLM_API_KEY` / `DEEPSEEK_API_KEY`，单模型）。
 
 **二、自定义模型（BYOK，按服务商凭证管理，一个 Key 可启用多个模型）**

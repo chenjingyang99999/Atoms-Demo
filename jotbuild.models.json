@@ -12,20 +12,20 @@
   "builtinModels": [
     {
       "provider": "deepseek",
-      "model": "deepseek-v4-pro",
-      "label": "DeepSeek Pro",
-      "badge": "Pro",
-      "description": "旗舰模型，复杂交互、多轮改稿与验收更稳",
-      "dailyLimit": 10,
+      "model": "deepseek-flash",
+      "label": "DeepSeek Flash",
+      "badge": "Flash",
+      "description": "默认推荐 · 响应快，日常页面、工具与改稿质量稳定",
+      "dailyLimit": 30,
       "extraBody": { "thinking": { "type": "disabled" } }
     },
     {
       "provider": "deepseek",
-      "model": "deepseek-flash",
-      "label": "DeepSeek Flash",
-      "badge": "Flash",
-      "description": "响应更快，适合日常页面与轻量工具",
-      "dailyLimit": 30,
+      "model": "deepseek-v4-pro",
+      "label": "DeepSeek Pro",
+      "badge": "Pro",
+      "description": "推理模型（为保证网页端速度已关闭思考）；复杂长输出改造可选，耗时较长",
+      "dailyLimit": 10,
       "extraBody": { "thinking": { "type": "disabled" } }
     }
   ],
