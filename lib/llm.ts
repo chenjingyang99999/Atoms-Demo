@@ -69,7 +69,7 @@ export const CODEGEN_SYSTEM = `你是 Atoms 智能体的「代码实现」阶段
 
 【质量要求】
 - viewport 正确，375px 手机宽度到桌面宽度都不破版。
-- 视觉完成度要高：统一配色变量、间距节奏、圆角阴影，第一眼像真实产品而非课堂作业。
+- 视觉完成度要高：统一配色变量、间距节奏、圆角阴影，第一眼像真实产品而非模板化的静态演示。
 - 代码用 <!-- 区块 --> 注释分节，整洁可读。`;
 
 export function categoryRule(category: string): string {
