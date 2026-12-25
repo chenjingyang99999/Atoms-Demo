@@ -1,26 +1,41 @@
-import OpenAI from "openai";
+import type OpenAI from "openai";
 import { cleanHtml, looksLikeHtml } from "./html";
+import type { ResolvedLLM } from "./llm-provider";
 
-const MODEL = process.env.DEEPSEEK_MODEL || "deepseek-chat";
-const MAX_TOKENS = Number(process.env.MAX_TOKENS || 8192);
+export { resolveLLM, resolveCustomLLM, probeModels } from "./llm-provider";
+export type { ResolvedLLM, CustomLLMInput, ProbeResult } from "./llm-provider";
 
-export function getClient(): OpenAI | null {
-  const apiKey = process.env.DEEPSEEK_API_KEY;
-  if (!apiKey || apiKey.startsWith("sk-xxx")) return null;
-  return new OpenAI({
-    apiKey,
-    baseURL: process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com",
-    timeout: 240_000,
-    maxRetries: 1,
-  });
-}
+type ChatParams = OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming;
 
-export function model(): string {
-  return MODEL;
-}
-
-export function maxTokens(): number {
-  return MAX_TOKENS;
+/**
+ * 统一对话调用：对各家模型的参数差异做一次自动兜底重试
+ * （如部分模型只认 max_completion_tokens、不支持 temperature / response_format）。
+ */
+export async function chatCompletion(llm: ResolvedLLM, body: ChatParams, signal?: AbortSignal) {
+  const opts = signal ? { signal } : undefined;
+  try {
+    return await llm.client.chat.completions.create(body, opts);
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    const next: ChatParams = { ...body };
+    let changed = false;
+    if (next.max_tokens !== undefined && /max_tokens|max_completion_tokens/i.test(msg)) {
+      next.max_completion_tokens = next.max_tokens;
+      delete next.max_tokens;
+      changed = true;
+    }
+    if (next.temperature !== undefined && /temperature/i.test(msg)) {
+      delete next.temperature;
+      changed = true;
+    }
+    if (next.response_format && /response_format|json_object/i.test(msg)) {
+      delete next.response_format;
+      changed = true;
+    }
+    if (!changed) throw err;
+    return await llm.client.chat.completions.create(next, opts);
+  }
 }
 
 /** 三类典型 prompt 的差异化强约束（S2：可用率 ≥80% 的关键） */
@@ -111,7 +126,7 @@ export const FIX_SYSTEM = `你是 Jotbuild 智能体的「自检修复」阶段�
  * 返回清洗后的 html 与累计 tokens（prompt + completion）。
  */
 export async function completeHtml(
-  client: OpenAI,
+  llm: ResolvedLLM,
   system: string,
   user: string,
   opts?: { temperature?: number; signal?: AbortSignal },
@@ -121,14 +136,15 @@ export async function completeHtml(
   const signal = opts?.signal;
   type Msg = { role: "system" | "user" | "assistant"; content: string };
   const call = async (messages: Msg[]) => {
-    const res = await client.chat.completions.create(
+    const res = await chatCompletion(
+      llm,
       {
-        model: model(),
-        max_tokens: maxTokens(),
+        model: llm.model,
+        max_tokens: llm.maxTokens,
         temperature,
         messages,
       },
-      signal ? { signal } : undefined,
+      signal,
     );
     tokens += (res.usage?.completion_tokens ?? 0) + (res.usage?.prompt_tokens ?? 0);
     return {

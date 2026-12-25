@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { repo } from "@/lib/store"
-import { getClient, FIX_SYSTEM, completeHtml } from "@/lib/llm"
+import { resolveLLM, resolveCustomLLM, FIX_SYSTEM, completeHtml, type ResolvedLLM } from "@/lib/llm"
 import { looksLikeHtml, htmlChanged, auditHtml, hashHtml } from "@/lib/html"
 import { runHtmlInSandbox } from "@/lib/runtime-check"
 
@@ -51,7 +51,7 @@ async function alreadyTried(projectId: string, htmlHash: string, fingerprint: st
 }
 
 export async function POST(req: Request) {
-  let body: { projectId?: string; error?: string }
+  let body: { projectId?: string; error?: string; llm?: { provider?: string; baseURL?: string; model?: string; apiKey?: string } }
   try {
     body = await req.json()
   } catch {
@@ -63,8 +63,23 @@ export async function POST(req: Request) {
   const project = await repo.getProject(projectId)
   if (!project || !project.html) return NextResponse.json({ error: "项目不存在或尚无产物" }, { status: 404 })
 
-  const client = getClient()
-  if (!client) return NextResponse.json({ error: "服务端未配置 DEEPSEEK_API_KEY", code: "NO_KEY" }, { status: 503 })
+  // 与生成链路一致：用户自配模型优先，否则使用站点默认模型
+  const custom = body.llm && typeof body.llm === "object" ? body.llm : null
+  let llm: ResolvedLLM
+  if (custom && typeof custom.apiKey === "string" && custom.apiKey.trim()) {
+    const r = resolveCustomLLM({
+      apiKey: custom.apiKey,
+      provider: typeof custom.provider === "string" ? custom.provider : undefined,
+      baseURL: typeof custom.baseURL === "string" ? custom.baseURL : undefined,
+      model: typeof custom.model === "string" ? custom.model : undefined,
+    })
+    if (!r.ok) return NextResponse.json({ error: r.message, code: r.code }, { status: 400 })
+    llm = r.llm
+  } else {
+    const resolved = await resolveLLM()
+    if (!resolved.ok) return NextResponse.json({ error: resolved.message, code: resolved.code }, { status: 503 })
+    llm = resolved.llm
+  }
 
   if (inFlight.has(projectId)) {
     return NextResponse.json({ ok: false, error: "该项目正在自动修复中，请稍候", code: "BUSY" }, { status: 409 })
@@ -91,7 +106,7 @@ export async function POST(req: Request) {
 
     // —— 单次修复（不做循环重试）——
     const r = await completeHtml(
-      client,
+      llm,
       FIX_SYSTEM,
       `【报错信息】\n${errText}\n\n【服务端沙箱运行验收发现的问题】\n${
         baseRuntime.problems.length ? baseRuntime.problems.map((x, i) => `${i + 1}. ${x.message}`).join("\n") : "（无）"

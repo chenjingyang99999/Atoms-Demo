@@ -84,7 +84,7 @@ Jotbuild 是一个开源的「AI 应用生成器」。输入「帮我做一个�
 
 ```bash
 pnpm install
-cp .env.example .env.local   # 填入 DEEPSEEK_API_KEY=sk-...
+cp .env.example .env.local   # 想给用户免费试用就填一个 LLM_API_KEY=你的Key；不填也能用（用户在界面自配模型）
 pnpm dev
 ```
 
@@ -92,23 +92,54 @@ pnpm dev
 
 不配置 Supabase 时默认使用本地 SQLite（`data/jotbuild.db`，零配置）；配置 `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` 后自动切换，代码零改动。
 
+### 大模型接入（两种模式并存，本地部署与线上部署行为一致）
+
+**模式一：站点默认模型（站长承担费用，用户免配置直接试用）**
+
+在 `.env.local` 里填一行 `LLM_API_KEY` 即可，项目会自动识别厂商与可用模型：
+
+1. 填了 `LLM_PROVIDER` / `LLM_BASE_URL` 时按其指定；
+2. 否则按 Key 特征匹配已知厂商（如 `sk-ant-` → Claude、`AIza` → Gemini、`sk-or-v1-` → OpenRouter、`gsk_` → Groq 等）；
+3. 无法直接判断时，用该 Key 并行探测各厂商的 `/models` 接口，哪家返回 200 就用哪家；
+4. 模型名不填时，从 `/models` 列表自动挑一个可用的对话模型；不支持的参数（如 `response_format` / `temperature` / `max_tokens` 命名差异）会自动降级重试一次。
+
+站点默认模型的 Key 只存于服务端环境变量，前端只看到「站点默认 · 厂商 / 模型」这一个选项；`DAILY_LIMIT` 只对使用站点默认模型的请求计数。
+
+**模式二：用户自配模型（BYOK，可添加 N 个并在对话框中随时切换）**
+
+在对话页点「⚙ 模型设置」→ 填 API Key（可点「自动识别」让服务端探测厂商与可用模型列表）→ 保存后即可在输入框上方「模型」下拉框里切换。支持 DeepSeek、OpenAI、Anthropic Claude、Google Gemini、OpenRouter、Moonshot(Kimi)、通义千问、智谱 GLM、SiliconFlow、Groq、xAI、Ollama，以及任意 OpenAI 兼容接口（填 Base URL + 模型名即可）。
+
+**Key 安全模型（BYOK）：**
+
+- 用户填的 API Key **只保存在用户自己的浏览器**（localStorage；勾选「仅本次会话」则放 sessionStorage，关闭标签页即清除），不写入 Supabase / SQLite，不写日志，任何接口响应都不回显 Key（界面只展示打码后的 `sk-••••••abcd`）；
+- 只有使用该模型生成 / 改稿 / 自动修复时，才随 HTTPS 请求体临时传给服务端，服务端只在本次请求内存里使用，请求结束即释放、不做跨请求缓存；
+- 生成产物运行在无 `allow-same-origin` 权限的 sandbox iframe 中，读不到父页面的 localStorage；
+- 自定义 Base URL 只允许 `https://` 公网地址（本地 Ollama 例外允许 `http://localhost`），避免服务端被用于请求内网地址；
+- 因此无论本地部署还是线上部署，用户 Key 都不落服务端存储，两种部署行为完全一致；站长只需要给「站点默认模型」配好 `LLM_API_KEY` 即可。
+
+内置厂商识别与自动选模型逻辑见 [lib/providers.ts](lib/providers.ts) 与 [lib/llm-provider.ts](lib/llm-provider.ts)，浏览器本地模型存储见 [lib/model-config.ts](lib/model-config.ts)。
+
 ### 环境变量
 
 | 变量 | 说明 |
 | --- | --- |
-| `DEEPSEEK_API_KEY` | 必填，仅在服务端使用，不会进入前端 bundle |
-| `DEEPSEEK_BASE_URL` | 默认 `https://api.deepseek.com` |
-| `DEEPSEEK_MODEL` | 默认 `deepseek-chat` |
+| `LLM_API_KEY` | 可选但推荐：站点默认模型的 Key，只填这一个即可自动识别厂商与模型；仅在服务端使用，不会进入前端 bundle。不填则只能由用户自配模型 |
+| `LLM_PROVIDER` | 可选，强制指定厂商；自建/中转接口填 `compatible` 并配合 `LLM_BASE_URL` |
+| `LLM_BASE_URL` | 可选，自定义 OpenAI 兼容接口地址 |
+| `LLM_MODEL` | 可选，指定模型名；不填则自动选择 |
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` | 旧变量名，仍兼容，等价于上面三项 |
 | `MAX_TOKENS` | 单次生成上限，默认 8192 |
-| `DAILY_LIMIT` | 匿名用户每日生成次数上限，默认 30 |
+| `DAILY_LIMIT` | 匿名用户每日使用「站点默认模型」的生成次数上限，默认 30（用户自配 Key 不占额度） |
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | 可选，配置后使用 Supabase 持久化 |
 
 ## API
 
 | 路由 | 说明 |
 | --- | --- |
-| `POST /api/generate` | NDJSON 流式生成 / 改稿（Agent 步骤事件 + 最终产物） |
-| `POST /api/fix` | 运行时错误自动修复（服务端沙箱复验后采纳） |
+| `POST /api/generate` | NDJSON 流式生成 / 改稿（Agent 步骤事件 + 最终产物）；可带 `llm` 字段使用用户自配模型 |
+| `POST /api/fix` | 运行时错误自动修复（服务端沙箱复验后采纳）；可带 `llm` 字段 |
+| `GET /api/models` | 查询站点默认模型是否可用（只返回厂商与模型名，不含 Key） |
+| `POST /api/llm/probe` | 「自动识别」：用用户本次填写的 Key 探测厂商与可用模型（不落库、不写日志、不回显 Key） |
 | `GET/POST /api/projects` | 项目列表 / 新建 |
 | `GET/PATCH/DELETE /api/projects/[id]` | 项目详情（含消息与版本）/ 回滚 / 删除 |
 | `POST /api/projects/[id]/share` | 生成公开分享链接 |
@@ -119,16 +150,17 @@ pnpm dev
 pnpm build && pnpm start
 ```
 
-线上运行在 EdgeOne Pages（Node 22 运行时，`/api/generate` 显式声明 `runtime = "nodejs"`），需要配置 `DEEPSEEK_API_KEY`、`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`。`jsdom` 随函数一起打包，用于服务端沙箱运行验收。
+线上运行在 EdgeOne Pages（Node 22 运行时，`/api/generate` 显式声明 `runtime = "nodejs"`），推荐配置站点默认模型的 `LLM_API_KEY`（旧的 `DEEPSEEK_API_KEY` 同样生效）以及 `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`；即使不配 `LLM_API_KEY`，访客也能通过「模型设置」用自己的 Key 生成。`jsdom` 随函数一起打包，用于服务端沙箱运行验收。
 
 Supabase 首次使用需在 SQL Editor 执行 [supabase/schema.sql](supabase/schema.sql) 建表。
 
 ## 安全与成本设计
 
-- **密钥只在服务端**：LLM Key 存于服务端环境变量，通过 Route Handler 调用，已验证构建产物中不含 Key。
+- **站点默认模型的 Key 只在服务端**：存于服务端环境变量，通过 Route Handler 调用，已验证构建产物中不含 Key，前端只看到模型名称。
+- **用户自配模型的 Key 只在用户浏览器**：不上传数据库、不写日志、不回显；仅在请求期间经 HTTPS 临时传递给服务端内存使用；详见上文「Key 安全模型（BYOK）」。
 - **预览隔离**：产物在 `sandbox` iframe 中渲染，与主应用隔离。
-- **成本闸门**：匿名身份 + 自然日生成上限，防止公开链接被刷爆。
-- **诚实报错**：未配置 Key 时返回明确的 503，而不是渲染假页面冒充生成结果。
+- **成本闸门**：仅对站点默认模型按匿名身份 + 自然日生成上限计数，防止公开链接被刷爆；用户自配 Key 不占站长额度。
+- **诚实报错**：未配置任何可用模型时返回明确的 503 并提示去「模型设置」配置，而不是渲染假页面冒充生成结果。
 
 ## 已知限制
 

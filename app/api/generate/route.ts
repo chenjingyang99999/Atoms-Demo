@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { repo } from "@/lib/store"
-import { getClient, model, CODEGEN_SYSTEM, PLAN_SYSTEM, REVISE_SYSTEM, FIX_SYSTEM, categoryRule, completeHtml } from "@/lib/llm"
+import { resolveLLM, resolveCustomLLM, chatCompletion, CODEGEN_SYSTEM, PLAN_SYSTEM, REVISE_SYSTEM, FIX_SYSTEM, categoryRule, completeHtml, type ResolvedLLM } from "@/lib/llm"
 import { looksLikeHtml, htmlChanged, auditHtml } from "@/lib/html"
 import { runHtmlInSandbox, type RuntimeReport } from "@/lib/runtime-check"
 import type { AgentStep, StreamEvent } from "@/lib/types"
@@ -13,8 +13,28 @@ function bad(message: string) {
   return NextResponse.json({ error: message }, { status: 400 })
 }
 
+/** 解析规划阶段的 JSON 输出：不同模型可能包代码围栏或夹杂解释文字，尽量容错 */
+function parsePlanJson(raw: string): { title?: string; category?: string; plan?: string[] } {
+  const tryParse = (s: string): { title?: string; category?: string; plan?: string[] } | null => {
+    try {
+      const v = JSON.parse(s) as unknown
+      return v && typeof v === "object" ? (v as { title?: string; category?: string; plan?: string[] }) : null
+    } catch {
+      return null
+    }
+  }
+  const direct = tryParse(raw)
+  if (direct) return direct
+  const block = raw.match(/\{[\s\S]*\}/)
+  if (block) {
+    const parsed = tryParse(block[0])
+    if (parsed) return parsed
+  }
+  return {}
+}
+
 export async function POST(req: Request) {
-  let body: { projectId?: string; prompt?: string }
+  let body: { projectId?: string; prompt?: string; llm?: { provider?: string; baseURL?: string; model?: string; apiKey?: string } }
   try {
     body = await req.json()
   } catch {
@@ -25,31 +45,42 @@ export async function POST(req: Request) {
   if (!uid) return bad("缺少匿名身份头 x-uid")
   if (!projectId || typeof prompt !== "string" || !prompt.trim()) return bad("缺少 projectId 或 prompt")
 
-  // —— 成本闸门：按匿名身份 + 自然日计数 ——
-  const day = new Date().toISOString().slice(0, 10)
-  const limit = Number(process.env.DAILY_LIMIT || 30)
-  const count = await repo.incrementUsage(`${uid}:${day}`)
-  if (count > limit) {
-    return NextResponse.json(
-      { error: `今日生成次数已达上限（${limit} 次/天）。为防止公开链接被刷爆的成本闸门，请明天再试。`, code: "RATE_LIMITED" },
-      { status: 429 },
-    )
-  }
-
   const project = await repo.getProject(projectId)
   if (!project) return bad("项目不存在")
   const revise = project.html.length > 0
 
-  // 密钥闸门：未配置 Key 时诚实报错，而不是渲染假页面
-  const client = getClient()
-  if (!client) {
-    return NextResponse.json(
-      {
-        error: "服务端未配置 DEEPSEEK_API_KEY。请在 .env.local 填入 DeepSeek Key 后重启（该 Key 只存于服务端，绝不进前端）。",
-        code: "NO_KEY",
-      },
-      { status: 503 },
-    )
+  // —— 模型选择：用户自配模型优先（Key 仅随本次请求进入内存使用），否则用站点默认模型 ——
+  const custom = body.llm && typeof body.llm === "object" ? body.llm : null
+  const usingDefault = !(custom && typeof custom.apiKey === "string" && custom.apiKey.trim())
+  let llm: ResolvedLLM
+  if (!usingDefault && custom) {
+    const r = resolveCustomLLM({
+      apiKey: custom.apiKey,
+      provider: typeof custom.provider === "string" ? custom.provider : undefined,
+      baseURL: typeof custom.baseURL === "string" ? custom.baseURL : undefined,
+      model: typeof custom.model === "string" ? custom.model : undefined,
+    })
+    if (!r.ok) return NextResponse.json({ error: r.message, code: r.code }, { status: 400 })
+    llm = r.llm
+  } else {
+    const resolved = await resolveLLM()
+    if (!resolved.ok) {
+      return NextResponse.json({ error: resolved.message, code: resolved.code }, { status: 503 })
+    }
+    llm = resolved.llm
+  }
+
+  // —— 成本闸门：只对站点默认模型（站长承担费用）按匿名身份 + 自然日计数；用户自配 Key 不占站长额度 ——
+  if (usingDefault) {
+    const day = new Date().toISOString().slice(0, 10)
+    const limit = Number(process.env.DAILY_LIMIT || 30)
+    const count = await repo.incrementUsage(`${uid}:${day}`)
+    if (count > limit) {
+      return NextResponse.json(
+        { error: `今日生成次数已达上限（${limit} 次/天）。为防止公开链接被刷爆的成本闸门，请明天再试，或在「模型设置」中使用你自己的 API Key。`, code: "RATE_LIMITED" },
+        { status: 429 },
+      )
+    }
   }
 
   // 取历史用户指令，供多轮改稿保持上下文一致
@@ -127,25 +158,26 @@ export async function POST(req: Request) {
           // —— Agent 步骤 1/2：理解需求 + 制定规划（一次轻量 LLM 调用）——
           await step("understand", "理解需求", async () => {
             const t0 = Date.now()
-            const res = await client.chat.completions.create(
+            const res = await chatCompletion(
+              llm,
               {
-                model: model(),
-                max_tokens: 300,
+                model: llm.model,
+                max_tokens: Math.min(llm.maxTokens, 800),
                 response_format: { type: "json_object" },
                 messages: [
                   { role: "system", content: PLAN_SYSTEM },
                   { role: "user", content: prompt },
                 ],
               },
-              { signal },
+              signal,
             )
             const t = res.usage?.completion_tokens ?? 0
             const rawJson = res.choices[0]?.message?.content ?? "{}"
-            const parsed = JSON.parse(rawJson) as { title?: string; category?: string; plan?: string[] }
+            const parsed = parsePlanJson(rawJson)
             if (parsed.title) title = parsed.title
             if (parsed.category && ["landing", "tool", "game", "general"].includes(parsed.category)) category = parsed.category
             if (Array.isArray(parsed.plan)) plan = parsed.plan.slice(0, 5)
-            return { detail: `识别为「${category}」类需求 · ${title}`, tokens: t }
+            return { detail: `识别为「${category}」类需求 · ${title} · ${llm.providerLabel} / ${llm.model}`, tokens: t }
           })
 
           await step("plan", "制定计划", async () => ({
@@ -156,7 +188,7 @@ export async function POST(req: Request) {
           // —— Agent 步骤 3：编写代码 ——
           await step("code", "编写代码", async () => {
             const r = await completeHtml(
-              client,
+              llm,
               CODEGEN_SYSTEM + "\n\n" + categoryRule(category),
               `用户需求：${prompt}\n\n执行你刚才制定的计划：${plan.join("；")}。\n现在输出完整 HTML 文档。`,
               { signal },
@@ -178,13 +210,13 @@ export async function POST(req: Request) {
           await step("code", "增量修改现有代码", async () => {
             const buildUser = (extra: string) =>
               `${historyBlock}【当前完整 HTML】\n${oldHtml}\n\n【本轮修改指令】\n${prompt.trim()}\n\n${extra}输出修改后的完整 HTML 文档。`
-            const r1 = await completeHtml(client, REVISE_SYSTEM, buildUser(""), { signal })
+            const r1 = await completeHtml(llm, REVISE_SYSTEM, buildUser(""), { signal })
             let t = r1.tokens
             let candidate = r1.html
             if (!htmlChanged(oldHtml, candidate)) {
               // 模型原样返回旧版本：升级为强制重写（更高随机性 + 强约束），确保多轮改稿真的生效
               const r2 = await completeHtml(
-                client,
+                llm,
                 `${REVISE_SYSTEM}\n\n【强制重写】你上一次的输出与旧版本完全相同，属于失败。本次必须实际修改代码并产生可验证的差异，必要时重写相关区块甚至整页。`,
                 buildUser(
                   "注意：你上一次输出的 HTML 与旧版本完全一致，这是严格禁止的。这次必须把本轮指令要求的变化真正写进代码里（至少修改对应结构/样式/脚本），并保证改完之后所有交互依然可用。\n\n",
@@ -218,7 +250,7 @@ export async function POST(req: Request) {
             try {
               const beforeIssues = audit.issues.length
               const fix = await completeHtml(
-                client,
+                llm,
                 FIX_SYSTEM,
                 `【自动检查发现的问题】\n${audit.issues.map((x, i) => `${i + 1}. ${x}`).join("\n")}\n\n` +
                   (revise ? `【本轮用户修改指令（必须保留其效果）】\n${prompt.trim()}\n\n` : "") +
@@ -248,7 +280,7 @@ export async function POST(req: Request) {
             try {
               ensureAlive()
               const fix = await completeHtml(
-                client,
+                llm,
                 FIX_SYSTEM,
                 `【服务端沙箱运行验收发现的问题】\n${runtime.problems.map((x, i) => `${i + 1}. ${x.message}`).join("\n")}\n\n` +
                   (revise ? `【本轮用户修改指令（必须保留其效果）】\n${prompt.trim()}\n\n` : "") +
