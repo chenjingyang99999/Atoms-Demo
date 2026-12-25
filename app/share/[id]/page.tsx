@@ -20,7 +20,7 @@ export default async function SharePage(props: PageProps<"/share/[id]">) {
         <div>
           <h1 className="text-lg font-semibold text-zinc-100">{project.title}</h1>
           <p className="text-xs text-zinc-500">
-            Atoms Demo 只读分享 · 生成于 {new Date(project.updatedAt).toLocaleString("zh-CN")}
+            Atoms 只读分享 · 生成于 {new Date(project.updatedAt).toLocaleString("zh-CN")}
           </p>
         </div>
         <Link

@@ -1,4 +1,4 @@
--- Atoms Demo · Supabase 建表脚本
+-- Atoms · Supabase 建表脚本
 -- 用法：Supabase 控制台 → SQL Editor → 新建查询 → 粘贴全部内容并运行
 -- 说明：应用通过服务端 service_role key 访问，表不开放匿名 RLS 策略，避免被直接读写。
 
