@@ -52,3 +52,4 @@ next-env.d.ts
 # Tencent Cloud EdgeOne
 .env
 .tef_dist/*
+/*.zip
